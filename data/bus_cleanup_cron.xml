@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data noupdate="1">
+        <!--
+            bus_bus 清理定时任务
+
+            由于 Odoo 18 的 @api.autovacuum 没有自动创建 cron 任务，
+            我们手动创建这个定时清理任务。
+        -->
+        <record id="ir_cron_bus_cleanup" model="ir.cron">
+            <field name="name">[MCP] bus.bus 清理 - 每小时清理过期记录</field>
+            <field name="model_id" ref="model_mcp_server_bus_cleanup"/>
+            <field name="state">code</field>
+            <field name="code">model.cleanup_bus_bus()</field>
+            <field name="interval_number">1</field>
+            <field name="interval_type">hours</field>
+            <field name="numbercall">-1</field>
+            <field name="active">True</field>
+            <!-- 首次运行：1小时后 -->
+            <field name="nextcall" eval="(datetime.now() + timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')" />
+        </record>
+
+        <!-- 保留时间配置参数 -->
+        <record id="bus_cleanup_retention_hours" model="ir.config_parameter">
+            <field name="key">mcp_server.bus_cleanup_retention_hours</field>
+            <field name="value">1</field>
+        </record>
+    </data>
+</odoo>

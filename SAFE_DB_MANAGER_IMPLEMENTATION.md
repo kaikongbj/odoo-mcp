@@ -39,7 +39,7 @@
 - `get_odoo_model_metadata()` → `_get_odoo_model_metadata_impl()`
 
 **资源管理工具**:
-- `list_resources()` → `_list_resources_impl()`
+- `list_mcp_resources()` → `_list_resources_impl()`
 - `get_resource_content()` → `_get_resource_content_impl()`
 
 **资源注册函数**:

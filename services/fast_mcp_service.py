@@ -1607,7 +1607,7 @@ class FastMCPService:
 
         # ===== MCP资源管理工具 =====
         @mcp_server.tool()
-        async def list_resources(
+        async def list_mcp_resources(
             username: str, password: str, ctx: Context = None
         ) -> Dict[str, Any]:
             """列出当前MCP服务器上的所有可用资源
@@ -1638,7 +1638,7 @@ class FastMCPService:
             except Exception as e:
                 if ctx:
                     await ctx.error(f"获取资源列表失败: {str(e)}")
-                _logger.error("FastMCP工具list_resources失败: %s", str(e))
+                _logger.error("FastMCP工具list_mcp_resources失败: %s", str(e))
                 return {"status": "error", "message": str(e)}
 
         @mcp_server.tool()

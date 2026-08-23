@@ -211,7 +211,7 @@ const headers = {
 
 **资源管理工具**：
 
-- `list_resources()`
+- `list_mcp_resources()`
 - `get_resource_content(resource_uri: string)`
 
 **GraphQL 工具**：

@@ -1,9 +1,11 @@
 import importlib
 import json
 import logging
+import re
 
 from odoo import http, fields
 from odoo.http import request
+from odoo.addons.mcp_server.services.fast_mcp_service import _mcp_audit_log
 
 _logger = logging.getLogger(__name__)
 
@@ -52,24 +54,71 @@ class MCPServerController(http.Controller):
             pass
         return None
 
-    def _is_authorized(self, server_id=None):
-        """校验请求是否携带有效 API Key。
+    def _extract_bearer_token(self):
+        """从 Authorization 头提取 Bearer token（与 Odoo _auth_method_bearer 同口径）。"""
+        try:
+            header = request.httprequest.headers.get('Authorization')
+            if header:
+                m = re.match(r'^bearer\s+(.+)$', header, re.IGNORECASE)
+                if m:
+                    return m.group(1).strip()
+        except Exception:
+            pass
+        return None
 
-        - 若提供 server_id，则校验该服务器的 api_key 是否匹配。
-        - 否则，校验是否存在任一活动服务器的 api_key 匹配。
+    def _authenticate_bearer_user(self, token):
+        """校验 bearer token 是否为有效用户级 API Key，返回 user_id 或 None。
+
+        复用 Odoo 内置机制（res.users.apikeys._check_credentials，scope='rpc'），
+        命中即写 [mcp_audit] 审计（ir.logging），不自建鉴权轮子。
         """
+        try:
+            uid = request.env['res.users.apikeys'].sudo()._check_credentials(
+                scope='rpc', key=token)
+            if uid:
+                try:
+                    _mcp_audit_log(
+                        request.env, 'rest.bearer_auth',
+                        'REST bearer 认证成功', uid)
+                except Exception:
+                    _logger.exception('REST bearer 审计写入失败')
+            return uid or None
+        except Exception:
+            return None
+
+    def _is_authorized(self, server_id=None):
+        """双轨认证（v18.0.2.1.0）。
+
+        轨道1（既有）：服务器级 API Key（body/query 的 api_key 字段）——管理口径，无用户身份。
+        轨道2（新增）：Authorization: Bearer <res.users.apikeys 密钥> —— 用户级，命中返回用户 id，
+        复用 Odoo 内置 res.users.apikeys._check_credentials(scope='rpc')（哈希+active+过期校验）。
+
+        Returns:
+            (authorized: bool, user_id: int | None) —— user_id 仅 bearer 轨命中时有值（可溯源）。
+        """
+        # 轨道2：bearer 用户级 API Key
+        token = self._extract_bearer_token()
+        if token:
+            uid = self._authenticate_bearer_user(token)
+            if uid:
+                return True, uid
+            # 带了 bearer 但无效 → 直接拒绝，不回落 server-key（防降级混用）
+            return False, None
+
+        # 轨道1：服务器级 api_key（既有链路，保持原语义）
         key = self._extract_api_key()
         if not key:
-            return False
+            return False, None
         env = request.env['mcp.server'].sudo()
         try:
             if server_id:
                 server = env.browse(int(server_id))
-                return bool(server.exists() and server.api_key and server.api_key == key)
-            # 任意匹配即可放行
-            return bool(env.search_count([('active', '=', True), ('api_key', '=', key)]) > 0)
+                return bool(server.exists() and server.api_key and server.api_key == key), None
+            # 任意匹配即可放行（server-key 轨为管理口径，无用户身份可溯源）
+            ok = bool(env.search_count([('active', '=', True), ('api_key', '=', key)]) > 0)
+            return ok, None
         except Exception:
-            return False
+            return False, None
     def _get_fastmcp_service(self):
         """获取FastMCP服务实例"""
         try:
@@ -86,8 +135,11 @@ class MCPServerController(http.Controller):
 
     @http.route('/api/mcp/servers', auth='public', type='json', methods=['GET'], csrf=False)
     def get_servers(self, **kwargs):
-        if not self._is_authorized():
+        auth_ok, auth_uid = self._is_authorized()
+        if not auth_ok:
+            _mcp_audit_log(request.env, 'rest.unauthorized', 'REST认证失败(401)', None)
             return {'status': 'error', 'message': 'Unauthorized', 'code': 401}
+        _mcp_audit_log(request.env, 'rest.get_servers', 'REST端点调用', auth_uid)
         try:
             servers = request.env['mcp.server'].sudo().search([('active', '=', True)])
             result = []
@@ -107,8 +159,11 @@ class MCPServerController(http.Controller):
 
     @http.route('/api/mcp/resources', auth='public', type='json', methods=['GET'], csrf=False)
     def get_resources(self, server_id=None, **kwargs):
-        if not self._is_authorized(server_id=server_id):
+        auth_ok, auth_uid = self._is_authorized(server_id=server_id)
+        if not auth_ok:
+            _mcp_audit_log(request.env, 'rest.unauthorized', 'REST认证失败(401)', None)
             return {'status': 'error', 'message': 'Unauthorized', 'code': 401}
+        _mcp_audit_log(request.env, 'rest.get_resources', 'REST端点调用', auth_uid)
         try:
             domain = [('active', '=', True)]
             if server_id:
@@ -133,8 +188,11 @@ class MCPServerController(http.Controller):
 
     @http.route('/api/mcp/resource/<int:resource_id>', auth='public', type='json', methods=['GET'], csrf=False)
     def get_resource_content(self, resource_id, **kwargs):
-        if not self._is_authorized():
+        auth_ok, auth_uid = self._is_authorized()
+        if not auth_ok:
+            _mcp_audit_log(request.env, 'rest.unauthorized', 'REST认证失败(401)', None)
             return {'status': 'error', 'message': 'Unauthorized', 'code': 401}
+        _mcp_audit_log(request.env, 'rest.get_resource_content', 'REST端点调用', auth_uid)
         try:
             resource = request.env['mcp.resource'].sudo().browse(resource_id)
             if not resource.exists():
@@ -165,8 +223,11 @@ class MCPServerController(http.Controller):
     def fastmcp_proxy(self, server_id, **kwargs):
         """代理FastMCP服务器请求"""
         try:
-            if not self._is_authorized(server_id=server_id):
+            auth_ok, auth_uid = self._is_authorized(server_id=server_id)
+            if not auth_ok:
+                _mcp_audit_log(request.env, 'rest.unauthorized', 'REST认证失败(401)', None)
                 return json.dumps({'status': 'error', 'message': 'Unauthorized', 'code': 401})
+            _mcp_audit_log(request.env, 'rest.fastmcp_proxy', 'REST端点调用', auth_uid)
             server = request.env['mcp.server'].sudo().browse(server_id)
             if not server.exists():
                 return json.dumps({'status': 'error', 'message': 'MCP服务器不存在'})
@@ -208,8 +269,11 @@ class MCPServerController(http.Controller):
     def start_fastmcp_server(self, server_id, **kwargs):
         """启动FastMCP服务器"""
         try:
-            if not self._is_authorized(server_id=server_id):
+            auth_ok, auth_uid = self._is_authorized(server_id=server_id)
+            if not auth_ok:
+                _mcp_audit_log(request.env, 'rest.unauthorized', 'REST认证失败(401)', None)
                 return {'status': 'error', 'message': 'Unauthorized', 'code': 401}
+            _mcp_audit_log(request.env, 'rest.server_start', 'REST端点调用', auth_uid)
             server = request.env['mcp.server'].sudo().browse(server_id)
             if not server.exists():
                 return {'status': 'error', 'message': 'MCP服务器不存在'}
@@ -238,8 +302,11 @@ class MCPServerController(http.Controller):
     def stop_fastmcp_server(self, server_id, **kwargs):
         """停止FastMCP服务器"""
         try:
-            if not self._is_authorized(server_id=server_id):
+            auth_ok, auth_uid = self._is_authorized(server_id=server_id)
+            if not auth_ok:
+                _mcp_audit_log(request.env, 'rest.unauthorized', 'REST认证失败(401)', None)
                 return {'status': 'error', 'message': 'Unauthorized', 'code': 401}
+            _mcp_audit_log(request.env, 'rest.server_stop', 'REST端点调用', auth_uid)
             server = request.env['mcp.server'].sudo().browse(server_id)
             if not server.exists():
                 return {'status': 'error', 'message': 'MCP服务器不存在'}
@@ -264,8 +331,11 @@ class MCPServerController(http.Controller):
     def server_health(self, server_id, **kwargs):
         """查询服务器健康状态"""
         try:
-            if not self._is_authorized(server_id=server_id):
+            auth_ok, auth_uid = self._is_authorized(server_id=server_id)
+            if not auth_ok:
+                _mcp_audit_log(request.env, 'rest.unauthorized', 'REST认证失败(401)', None)
                 return {'status': 'error', 'message': 'Unauthorized', 'code': 401}
+            _mcp_audit_log(request.env, 'rest.server_health', 'REST端点调用', auth_uid)
             server = request.env['mcp.server'].sudo().browse(server_id)
             if not server.exists():
                 return {'status': 'error', 'message': 'MCP服务器不存在'}
@@ -293,8 +363,11 @@ class MCPServerController(http.Controller):
         可选参数 server_id 用于凭据限定（与其他接口一致）。
         """
         try:
-            if not self._is_authorized(server_id=server_id):
+            auth_ok, auth_uid = self._is_authorized(server_id=server_id)
+            if not auth_ok:
+                _mcp_audit_log(request.env, 'rest.unauthorized', 'REST认证失败(401)', None)
                 return {'status': 'error', 'message': 'Unauthorized', 'code': 401}
+            _mcp_audit_log(request.env, 'rest.graphql', 'REST端点调用', auth_uid)
 
             body = {}
             try:
@@ -359,8 +432,11 @@ class MCPServerController(http.Controller):
     @http.route('/api/mcp/graphql', auth='public', type='http', methods=['POST'], csrf=False)
     def graphql_http_fallback(self, server_id=None, **kwargs):
         try:
-            if not self._is_authorized(server_id=server_id):
+            auth_ok, auth_uid = self._is_authorized(server_id=server_id)
+            if not auth_ok:
+                _mcp_audit_log(request.env, 'rest.unauthorized', 'REST认证失败(401)', None)
                 return request.make_json_response({'status': 'error', 'message': 'Unauthorized', 'code': 401}, status=401)
+            _mcp_audit_log(request.env, 'rest.graphql', 'REST端点调用', auth_uid)
 
             # 读取原始请求体
             body = {}

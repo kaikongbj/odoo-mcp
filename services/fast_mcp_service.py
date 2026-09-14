@@ -44,6 +44,46 @@ class SafeDatabaseManager:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, runner)
 
+def _mcp_audit_log(env, action, detail="", user_id=None):
+    """写入一条结构化操作审计到 ir.logging（message 带 [mcp_audit] 前缀便于检索）。
+
+    user_id: 操作发起用户（FastMCP 工具层=认证用户或 SUPERUSER_ID；REST 层=bearer 命中用户）。
+    写失败不阻断业务（审计旁路），仅记录 error 日志。
+    """
+    try:
+        env['ir.logging'].sudo().create({
+            'name': 'MCP操作审计',
+            'type': 'server',
+            'level': 'INFO',
+            'message': '[mcp_audit] user_id=%s action=%s detail=%s' % (user_id, action, detail),
+            'path': 'mcp_server',
+            'func': action,
+            'line': '0',  # ir.logging.line NOT NULL（模型 required=True）
+        })
+    except Exception:
+        _logger.exception("MCP 审计日志写入失败: action=%s", action)
+
+
+def _service_fresh_env(db_name: str = None):
+    """为模块级审计写入提供独立 env（独立 cursor，与调用方事务解耦）。
+
+    FastMCP 工具认证成功点运行在 executor 线程，禁止触碰 HTTP request env（线程不安全）。
+    数据库名取当前注册表中首个（单库部署口径），未注册时返回 None 由调用方跳过审计。
+    """
+    try:
+        # Odoo 18: Registry.registries 是 LRU({db_name: Registry})，无 RegistryManager
+        dbs = list(odoo.modules.registry.Registry.registries.keys())
+        db = db_name or (dbs[0] if dbs else None)
+        if not db:
+            return None
+        registry = odoo.registry(db)
+        cr = registry.cursor()
+        return api.Environment(cr, SUPERUSER_ID, {})
+    except Exception:
+        _logger.exception("审计 env 获取失败")
+        return None
+
+
 
 class FastMCPService:
     """FastMCP 服务类：管理 FastMCP 服务器、工具与资源注册、以及数据库安全访问。"""
@@ -951,55 +991,7 @@ class FastMCPService:
         except Exception as e:
             _logger.error("MCP 认证异常: %s", str(e))
             return None
-            
-            # 获取存储的密码哈希
-            env.cr.execute("SELECT COALESCE(password, '') FROM res_users WHERE id=%s", [user.id])
-            [hashed] = env.cr.fetchone()
-            
-            if not hashed:
-                _logger.warning("MCP 认证失败: 用户没有设置密码 - %s", username)
-                return None
-            
-            # 使用 passlib 验证密码
-            ctx = CryptContext(schemes=['pbkdf2_sha512', 'plaintext'])
-            try:
-                valid = ctx.verify(password, hashed)
-            except Exception:
-                valid = False
-            
-            if valid:
-                _logger.info("MCP 认证成功: username=%s, user_id=%s", username, user.id)
-                return user.id
-            else:
-                _logger.warning("MCP 认证失败: 密码错误 - %s", username)
-                return None
-        except Exception as e:
-            _logger.error("MCP 认证异常: %s", str(e))
-            return None
-            
-            # 获取存储的密码哈希
-            env.cr.execute("SELECT COALESCE(password, '') FROM res_users WHERE id=%s", [user.id])
-            [hashed] = env.cr.fetchone()
-            
-            if not hashed:
-                _logger.warning("MCP 认证失败: 用户没有设置密码 - %s", username)
-                return None
-            
-            # 使用 Odoo 的密码验证
-            valid, replacement = env.cr._crypt_context.verify_and_update(password, hashed)
-            
-            if valid:
-                _logger.info("MCP 认证成功: username=%s, user_id=%s", username, user.id)
-                return user.id
-            else:
-                _logger.warning("MCP 认证失败: 密码错误 - %s", username)
-                return None
-        except Exception as e:
-            _logger.error("MCP 认证异常: %s", str(e))
-            return None
-        except Exception as e:
-            _logger.error("MCP 认证异常: %s", str(e))
-            return None
+
     def _authorize_api_key_impl(self, env, api_key: Optional[str], server_id: int) -> bool:
         """授权检查实现：校验 api_key 是否匹配给定服务器
 
@@ -1239,6 +1231,8 @@ class FastMCPService:
                 )
                 if user_id:
                     _logger.info("🎉 用户认证成功: server_id=%s, username=%s, user_id=%s", server_id, username, user_id)
+                    _audit_env = _service_fresh_env()
+                    _mcp_audit_log(_audit_env, "tool.user_auth", "username认证成功", user_id) if _audit_env else None
                     return (True, user_id)
                 else:
                     _logger.warning("💥 用户认证失败: username=%s", username)
@@ -1255,6 +1249,8 @@ class FastMCPService:
             ok = await self._safe_execute_with_env(self._authorize_api_key_impl, key, server_id)
             if ok:
                 _logger.info("🎉 API Key 授权成功: server_id=%s (管理员模式)", server_id)
+                _audit_env = _service_fresh_env()
+                _mcp_audit_log(_audit_env, "tool.apikey_auth", "API Key管理员模式授权成功", SUPERUSER_ID) if _audit_env else None
                 return (True, SUPERUSER_ID)
             else:
                 _logger.error("💥 API Key 授权失败: server_id=%s", server_id)

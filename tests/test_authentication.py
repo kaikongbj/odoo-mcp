@@ -18,17 +18,15 @@ class TestAPIAuthentication(HttpCase):
 
     def _open_json(self, url):
         res = self.url_open(url)
-        # url_open 可能返回 bytes 或 str
-        if isinstance(res, bytes):
+        # url_open (requests) 返回 Response；兼容 bytes/str
+        if hasattr(res, 'text'):
+            res = res.text
+        elif isinstance(res, bytes):
             res = res.decode('utf-8')
         try:
             return json.loads(res)
         except Exception:
-            # 若不是纯文本 JSON，可能是 werkzeug Response 对象
-            try:
-                return json.loads(res.data.decode('utf-8'))
-            except Exception:
-                return {}
+            return {}
 
     def test_fastmcp_proxy_unauthorized(self):
         # 不带 API Key，应返回未授权码
@@ -48,10 +46,7 @@ class TestAPIAuthentication(HttpCase):
         url = f"/api/mcp/server/{self.server.id}/fastmcp"
         payload = json.dumps({'api_key': self.server.api_key}).encode('utf-8')
         res = self.url_open(url, data=payload, headers={'Content-Type': 'application/json'})
-        if hasattr(res, 'data'):
-            raw = res.data
-        else:
-            raw = res
+        raw = res.text if hasattr(res, 'text') else res
         if isinstance(raw, bytes):
             raw = raw.decode('utf-8')
         try:

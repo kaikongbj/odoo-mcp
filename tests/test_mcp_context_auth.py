@@ -22,14 +22,17 @@ class TestMCPContextAuthorization(TransactionCase):
         self.service = FastMCPService.get_instance()
 
     def test_extract_api_key_from_metadata(self):
+        # 安全契约（早已收紧）：_extract_api_key_from_ctx 仅从 HTTP 头提取，
+        # metadata/env 携带的 key 一律不认（防"未提供也能过"），应返回 None
         ctx = _FakeCtx(metadata={"api_key": "abc123"})
         key = self.service._extract_api_key_from_ctx(ctx)
-        self.assertEqual(key, "abc123")
+        self.assertIsNone(key)
 
     def test_extract_api_key_from_env_uppercase(self):
+        # 同上：不读取 ctx.env 环境变量形态的 key
         ctx = _FakeCtx(env={"MCP_API_KEY": "UPPER-KEY"})
         key = self.service._extract_api_key_from_ctx(ctx)
-        self.assertEqual(key, "UPPER-KEY")
+        self.assertIsNone(key)
 
     def test_extract_api_key_none_without_ctx_and_no_fallback(self):
         # 即使服务器进程环境里有变量，也不应当回退读取

@@ -1,5 +1,29 @@
 # Changelog
 
+## [18.0.2.1.0] - 2026-09-14
+
+### Added (AC-20260914-01 / bead kvpac-6q17 — MCP 认证增强 R611 实现)
+
+- **REST `/api/mcp/*` bearer 双轨认证**（方案B）：`Authorization: Bearer <用户级 API Key>` 新轨道，
+  复用 Odoo 内置 `res.users.apikeys._check_credentials(scope='rpc')`（pbkdf2_sha512 + active + 过期校验），
+  不自建鉴权轮子；既有服务器级 `api_key` 字段轨道保持原语义（消费方零改动）。带了 bearer 但无效 →
+  直接 401（不回落 server-key，防降级混用）。`_is_authorized` 返回值升级为 `(authorized, user_id)` 元组。
+- **ir.logging 结构化操作审计**（方案C）：模块级 `_mcp_audit_log()` 统一写入，message 带
+  `[mcp_audit]` 前缀（user_id / action / detail 三要素），覆盖：FastMCP 工具层认证成功点（username
+  认证 = 真实 user_id；server API Key = SUPERUSER_ID，经独立 cursor env 写入避免线程触碰 request env）、
+  REST 端点成功调用（bearer 轨携带命中用户 id）、REST 401 拒绝（action=rest.unauthorized）。
+- 新增单测 `tests/test_mcp_bearer_audit.py`：bearer 200/401/垃圾token/server-key 回归/审计落库断言。
+
+### Changed
+
+- **死代码清理**（方案A，无行为变更）：`_authenticate_user_impl` 中 return 后不可达的三个历史密码校验
+  变体（passlib CryptContext 直连 / `cr._crypt_context` 误用 / 重复 except 尾块）移除，净 -51 行。
+
+### Notes
+
+- 审计写失败不阻断业务（旁路 try/except）；`ir.logging` 由 Odoo 自带 ir_cron `auto_vacuum` 定期清理。
+- 兼容性：既有消费方（Hermes MCP 配置走 FastMCP 工具层 username/password 链路；REST 消费方走
+  server api_key 字段）零改动；bearer 为纯新增轨道。
 ## 18.0.2.0.0 (2026-08-23)
 
 ### Fixed

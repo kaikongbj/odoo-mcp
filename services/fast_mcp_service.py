@@ -47,6 +47,20 @@ def _validate_model_field_names(model_obj, field_names, where):
         )
 
 
+def _log_tool_failure(e, error_msg):
+    """在工具边界记录失败日志：调用方输入类错误降级 WARNING，其余保持 ERROR。
+
+    _safe_execute_with_env 已把 ValueError 判定为「调用方输入问题」并记 WARNING，
+    但异常会重新抛出给工具边界；工具边界原本一律按 ERROR 记录，导致同一输入错误
+    出现 WARNING + ERROR 双记、把调用方失误污染成系统级 ERROR 口径（R876）。
+    这里按异常上打的 _caller_input_error 标记分流，ERROR 口径只保留真系统故障。
+    """
+    if getattr(e, "_caller_input_error", False):
+        _logger.warning("%s", error_msg)
+    else:
+        _logger.error("%s", error_msg)
+
+
 class SafeDatabaseManager:
     """提供在独立连接中安全获取 Odoo 环境的工具。"""
 
@@ -237,6 +251,8 @@ class FastMCPService:
         except Exception as e:
             if isinstance(e, ValueError):
                 # 输入类错误（模型/字段/记录ID 不存在等）属调用方问题，降级 warning 避免 ERROR 噪音
+                # R876：同时打标记，供上层工具边界同样按 warning 记录，避免同一输入错误双记
+                setattr(e, "_caller_input_error", True)
                 _logger.warning("安全数据库操作失败（调用方输入问题）: %s", str(e))
             else:
                 _logger.error("安全数据库操作执行失败: %s", str(e))
@@ -1351,7 +1367,7 @@ class FastMCPService:
             _logger.warning("权限错误: %s", str(e))
             return {"errors": [error_msg], "code": 403}
         except Exception as e:
-            _logger.error("GraphQL 执行失败: %s", str(e))
+            _log_tool_failure(e, "GraphQL 执行失败: %s" % str(e))
             if ctx:
                 try:
                     await ctx.error(f"GraphQL 执行失败: {str(e)}")
@@ -1422,7 +1438,7 @@ class FastMCPService:
                 error_msg = f"查询Odoo模型失败: {str(e)}"
                 if ctx:
                     await ctx.error(error_msg)
-                _logger.error(error_msg)
+                _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
 
         @mcp_server.tool()
@@ -1466,7 +1482,7 @@ class FastMCPService:
                 error_msg = f"获取Odoo记录失败: {str(e)}"
                 if ctx:
                     await ctx.error(error_msg)
-                _logger.error(error_msg)
+                _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
 
         @mcp_server.tool()
@@ -1512,7 +1528,7 @@ class FastMCPService:
                 error_msg = f"创建Odoo记录失败: {str(e)}"
                 if ctx:
                     await ctx.error(error_msg)
-                _logger.error(error_msg)
+                _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
 
         @mcp_server.tool()
@@ -1558,7 +1574,7 @@ class FastMCPService:
                 error_msg = f"更新Odoo记录失败: {str(e)}"
                 if ctx:
                     await ctx.error(error_msg)
-                _logger.error(error_msg)
+                _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
 
         @mcp_server.tool()
@@ -1604,7 +1620,7 @@ class FastMCPService:
                 error_msg = f"删除Odoo记录失败: {str(e)}"
                 if ctx:
                     await ctx.error(error_msg)
-                _logger.error(error_msg)
+                _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
 
         @mcp_server.tool()
@@ -1646,7 +1662,7 @@ class FastMCPService:
                 error_msg = f"获取Odoo模型元数据失败: {str(e)}"
                 if ctx:
                     await ctx.error(error_msg)
-                _logger.error(error_msg)
+                _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
 
         # ===== MCP资源管理工具 =====
@@ -1682,7 +1698,7 @@ class FastMCPService:
             except Exception as e:
                 if ctx:
                     await ctx.error(f"获取资源列表失败: {str(e)}")
-                _logger.error("FastMCP工具list_mcp_resources失败: %s", str(e))
+                _log_tool_failure(e, "FastMCP工具list_mcp_resources失败: %s" % str(e))
                 return {"status": "error", "message": str(e)}
 
         @mcp_server.tool()
@@ -1721,7 +1737,7 @@ class FastMCPService:
             except Exception as e:
                 if ctx:
                     await ctx.error(f"获取资源内容失败: {str(e)}")
-                _logger.error("FastMCP工具get_resource_content失败: %s", str(e))
+                _log_tool_failure(e, "FastMCP工具get_resource_content失败: %s" % str(e))
                 return {"status": "error", "message": str(e)}
 
         # ===== 模型方法调用工具 =====
@@ -1795,7 +1811,7 @@ class FastMCPService:
                 error_msg = f"执行模型方法失败: {str(e)}"
                 if ctx:
                     await ctx.error(error_msg)
-                _logger.error(error_msg)
+                _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
 
         # ===== 消息发送工具 =====
@@ -1864,7 +1880,7 @@ class FastMCPService:
                 error_msg = f"发送消息失败: {str(e)}"
                 if ctx:
                     await ctx.error(error_msg)
-                _logger.error(error_msg)
+                _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
 
         # ===== 消息历史工具 =====
@@ -1927,7 +1943,7 @@ class FastMCPService:
                 error_msg = f"获取消息历史失败: {str(e)}"
                 if ctx:
                     await ctx.error(error_msg)
-                _logger.error(error_msg)
+                _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
 
         @mcp_server.tool()
@@ -1990,7 +2006,7 @@ class FastMCPService:
                 error_msg = f"获取私聊消息失败: {str(e)}"
                 if ctx:
                     await ctx.error(error_msg)
-                _logger.error(error_msg)
+                _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
 
         # ===== GraphQL 工具 =====

@@ -1,5 +1,20 @@
 # Changelog
 
+## [18.0.2.3.0] - 2026-10-14
+
+### Fixed (loop-odoo-dev R876 — 工具边界日志分流，消除同一输入错误 WARNING+ERROR 双记)
+
+- **缺陷**：R875 已在 `_safe_execute_with_env` 把调用方输入类错误（`ValueError`）降级 WARNING，
+  但该异常会**重新抛出**给工具边界；边界处 10 处 `except Exception as e:` 仍无条件 `_logger.error(error_msg)`，
+  于是同一输入错误被记 **WARNING（入口）+ ERROR（边界）两条**，ERROR 巡检口径继续被调用方失误污染
+  （实测 R876 开轮 5 条 `fast_mcp_service` ERROR 全为此类）。
+- **修复**：`_safe_execute_with_env` 对 `ValueError` 打 `_caller_input_error` 标记；
+  新增模块级 `_log_tool_failure(e, error_msg)` 按标记分流 —— 带标记记 WARNING，其余保持 ERROR。
+  13 处工具边界（10 个 `error_msg` 处理器 + GraphQL / list_mcp_resources / get_resource_content）
+  统一改走该分类器。认证失败类日志（API Key 授权失败等）**有意保持 ERROR**（安全事件，不降级）。
+- **测试**：新增 `tests/test_caller_input_log_downgrade.py`（5 例，含端到端：真实查询实现抛字段错误
+  → 统一入口 → 边界分类器，断言全程无 ERROR 记录）；`tests/__init__.py` 已登记。
+
 ## [18.0.2.2.0] - 2026-10-14
 
 ### Added (loop-odoo-dev R875 — 字段预校验，MCP 调用方可自纠)

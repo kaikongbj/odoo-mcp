@@ -4,3 +4,4 @@ from . import test_health
 from . import test_startup_fast_return
 from . import test_mcp_context_auth
 from . import test_mcp_bearer_audit
+from . import test_field_validation

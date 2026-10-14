@@ -1,5 +1,19 @@
 # Changelog
 
+## [18.0.2.2.0] - 2026-10-14
+
+### Added (loop-odoo-dev R875 — 字段预校验，MCP 调用方可自纠)
+
+- **MCP 工具字段名预校验**：`_query_odoo_model_impl`（domain 叶子 + fields）、
+  `_create_odoo_record_impl`（values keys）、`_update_odoo_record_impl`（values keys）在触达 ORM 前
+  先校验字段名是否存在于 `model._fields`，不存在则抛出**带可用字段清单**的 `ValueError`。
+  动因：实测有调用方以 `domain=[["key","=","<哈希>"]]` 查 `res.users.apikeys` 反复失败 —— 该模型
+  `_auto=False`，库表有 secret `key` 列但**故意不暴露 ORM 字段**，仅凭原报错 `Invalid field 'key'` 无从自纠。
+  现在错误信息形如 `字段 key 在模型 'res.users.apikeys' 上不存在（查询操作）。可用字段: create_date, display_name, …`。
+- **domain 路径字段支持**：`user_id.name` 这类点号遍历域只校验首段，避免误报。
+- **日志降噪**：`_safe_execute_with_env` 对 `ValueError`（调用方输入类错误）记 WARNING，
+  其余异常仍记 ERROR —— 避免调用方输入问题长期污染 ERROR 巡检口径。
+
 ## [18.0.2.1.0] - 2026-09-14
 
 ### Added (AC-20260914-01 / bead kvpac-6q17 — MCP 认证增强 R611 实现)

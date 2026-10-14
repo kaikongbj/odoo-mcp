@@ -16,6 +16,37 @@ from odoo.exceptions import AccessError, AccessDenied, UserError
 _logger = logging.getLogger(__name__)
 
 
+def _collect_domain_field_names(domain):
+    """从 Odoo domain 中取出叶子条件的字段名（跳过 '&' '|' '!' 逻辑算子）。"""
+    names = []
+    for leaf in domain or []:
+        if not isinstance(leaf, (list, tuple)):
+            continue
+        if len(leaf) >= 2 and leaf[0] not in ("&", "|", "!"):
+            names.append(leaf[0])
+    return names
+
+
+def _validate_model_field_names(model_obj, field_names, where):
+    """校验字段名存在于模型上，不存在则抛出带可用字段清单的明确错误。
+
+    MCP 调用方拿到的是工具错误字符串而非 ORM 内部结构，容易凭字段名直猜
+    （如 res.users.apikeys.key —— 该列在库里但模型为纯 secret 列不暴露 ORM 字段）。
+    这里提前校验并附可用字段清单，调用方一次即可自纠。
+    """
+    valid = sorted(model_obj._fields.keys())
+    invalid = [f for f in field_names if str(f).split(".")[0] not in valid]
+    if invalid:
+        if len(valid) > 40:
+            hint = ", ".join(valid[:40]) + " ... (共 %d 个)" % len(valid)
+        else:
+            hint = ", ".join(valid)
+        raise ValueError(
+            "字段 %s 在模型 '%s' 上不存在（%s操作）。可用字段: %s"
+            % (", ".join(str(f) for f in invalid), model_obj._name, where, hint)
+        )
+
+
 class SafeDatabaseManager:
     """提供在独立连接中安全获取 Odoo 环境的工具。"""
 
@@ -204,7 +235,11 @@ class FastMCPService:
             _logger.debug("安全数据库操作执行成功")
             return result
         except Exception as e:
-            _logger.error("安全数据库操作执行失败: %s", str(e))
+            if isinstance(e, ValueError):
+                # 输入类错误（模型/字段/记录ID 不存在等）属调用方问题，降级 warning 避免 ERROR 噪音
+                _logger.warning("安全数据库操作失败（调用方输入问题）: %s", str(e))
+            else:
+                _logger.error("安全数据库操作执行失败: %s", str(e))
             # 重新抛出异常，让调用者处理
             raise
 
@@ -243,6 +278,13 @@ class FastMCPService:
             model_fields = model_obj._fields
             parsed_fields = [f for f, field in model_fields.items()
                            if field.type not in exclude_types][:15]  # 限制为前15个字段
+
+        # 预校验 domain 与 fields 的字段名（R875：无效字段给出可用清单，调用方可自纠）
+        _validate_model_field_names(
+            model_obj,
+            _collect_domain_field_names(parsed_domain) + list(parsed_fields),
+            "查询",
+        )
 
         # 获取记录总数
         total_count = model_obj.search_count(parsed_domain)
@@ -322,6 +364,9 @@ class FastMCPService:
         # 创建记录（不使用 sudo，让权限规则生效）
         model_obj = env[model_name]
 
+        # 预校验字段名（R875：无效字段给出可用清单）
+        _validate_model_field_names(model_obj, list(values.keys()), "创建")
+
         # 处理many2one字段
         processed_values = {}
         for field, value in values.items():
@@ -361,6 +406,9 @@ class FastMCPService:
         record = env[model_name].browse(record_id)
         if not record.exists():
             raise ValueError(f"在模型 '{model_name}' 中找不到ID为 {record_id} 的记录")
+
+        # 预校验字段名（R875：无效字段给出可用清单）
+        _validate_model_field_names(env[model_name], list(values.keys()), "更新")
 
         # 处理many2one字段
         processed_values = {}

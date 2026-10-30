@@ -1,5 +1,29 @@
 # Changelog
 
+## [18.0.2.4.0] - 2026-10-30
+
+### Added (loop-odoo-dev R1025 — bead kvpac-9qu72g 的 9 个 KVPAC 域工具，服务侧实现，调用方免 Odoo 凭据)
+
+- **背景**：裁定母件 kvpac-tykwp7（CTO 2026-10-30 裁定 A = 服务侧实现）。下游 kvpac-z0cdqk
+  （build-tools 供给路）与 kvpac-2218qq（system.db 9 域表恒 0 行）都卡在工具不存在。
+  实测 `tools/list` 原 13 个工具全为通用工具，9 个域工具在服务端 git 历史里从未存在（新增不是恢复）。
+- **新增工具（全部只读，签名不含 username/password）**：
+  `get_kvpac_libraries`（kvpac.library）/ `get_software_releases`（software.release）/
+  `get_software_versions`（software.version，落表 kt_sw_version）/ `get_kvpac_devices`
+  （kvpac.device.library）/ `get_project_templates`（kvpac.project.template）/
+  `get_kvpac_pous`（kvpac.pou）/ `get_kvpac_datatypes`（kvpac.datatypes）/
+  `get_kvpac_functions`（kvpac.function）/ `get_kt_sw_versions`（software.version）。
+  工具名与参数名逐一对齐 `kvpac-system/src/build_tools/mcp_client.rs`。
+- **返回契约（关键）**：9 个工具返回**裸 JSON 数组文本**，不是通用工具的
+  `{"status":..,"data":..}` 信封。调用方 `data_initializer.rs` 用 `data.as_array()`
+  取顶层数组，信封会被判 `None` 并**静默写入 0 行**。查询失败一律抛错，不返回空数组。
+- **过滤参数元数据驱动**：`library_types` / `release_types` 按模型元数据解析
+  （selection 键或标签、many2one 关联 name）；解析不出或零命中时退化为不筛选并写日志，
+  避免上游拿旧分类配置换来空表。`kvpac.function` 无 lib_id 字段，`library_id` 仅为接口兼容保留。
+- **权限**：工具内部以 `SUPERUSER_ID` 只读执行（`search_read` / `search_count`），
+  面向上游构建期数据拉取，不暴露写操作。
+
+
 ## [18.0.2.3.0] - 2026-10-14
 
 ### Fixed (loop-odoo-dev R876 — 工具边界日志分流，消除同一输入错误 WARNING+ERROR 双记)

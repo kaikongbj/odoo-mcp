@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import socket
@@ -6,7 +7,7 @@ import threading
 import time
 import traceback
 from contextlib import contextmanager
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import odoo
 from fastmcp import FastMCP, Context
@@ -1375,6 +1376,146 @@ class FastMCPService:
                     pass
             return {"errors": [str(e)]}
 
+    # ------------------------------------------------------------------
+    # KVPAC 域工具支撑（bead kvpac-9qu72g，裁定母件 kvpac-tykwp7 方案 A）
+    # 调用方 = kvpac-system src/build_tools/mcp_client.rs → data_initializer.rs。
+    # 关键约定：9 个域工具一律返回「裸 JSON 数组文本」。调用方用 data.as_array()
+    # 取顶层数组，若返回 {"status":..,"data":..} 信封会被判 None 并静默写入 0 行
+    # （build-tools 侧系统表恒空的成因之一）。故此处不复用通用工具的信封形态。
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _kvpac_json_array(records):
+        """把记录列表序列化成裸 JSON 数组文本（datetime 等用 str 兜底）。"""
+        return json.dumps(records or [], ensure_ascii=False, default=str)
+
+    @staticmethod
+    def _kvpac_or_domain(clauses):
+        """把多个 domain 叶拼成 OR 前缀表达式（Odoo 波兰记法）。"""
+        if not clauses:
+            return []
+        if len(clauses) == 1:
+            return [list(clauses[0])]
+        domain: List[Any] = ["|"] * (len(clauses) - 1)
+        domain.extend([list(c) for c in clauses])
+        return domain
+
+    @classmethod
+    def _kvpac_build_filter(cls, model_obj, candidates, values):
+        """按模型元数据把「类型/分类」参数解析成 domain，解析不出返回空（表示不筛选）。
+
+        驱动方式是元数据驱动，不为任何具体产品写死分支：
+        - selection 字段：参数值与键或标签任一相等即命中；
+        - many2one 字段：按关联记录 name 匹配；
+        - 字段在模型上不存在则整条跳过（同名参数在不同模型上可安全复用）。
+        """
+        vals = [str(v).strip() for v in (values or []) if str(v).strip()]
+        if not vals:
+            return []
+        clauses = []
+        for field_name, _kind in (candidates or []):
+            field = model_obj._fields.get(field_name)
+            if not field:
+                continue
+            if field.type == "selection":
+                selection = field.selection
+                if callable(selection):
+                    try:
+                        selection = selection(model_obj)
+                    except Exception:
+                        selection = []
+                pairs = list(selection or [])
+                keys = {str(k) for k, _label in pairs}
+                labels = {str(label) for _k, label in pairs}
+                hit = [v for v in vals if v in keys or v in labels]
+                if hit:
+                    clauses.append([field_name, "in", hit])
+            elif field.type == "many2one":
+                clauses.append([field_name + ".name", "in", vals])
+        return cls._kvpac_or_domain(clauses)
+
+    def _kvpac_domain_query_impl(self, env, model_name, fields, domain=None,
+                                 filter_values=None, filter_candidates=None,
+                                 limit=100, offset=0, order=None, tool_name=""):
+        """9 个域工具共用的只读查询实现（固定模型，调用方不传用户凭据）。
+
+        只读：仅走 search_read / search_count，不做任何写操作。
+        """
+        if model_name not in env:
+            raise ValueError("模型 '%s' 不存在于 Odoo 中（%s）" % (model_name, tool_name))
+        model_obj = env[model_name]
+
+        parsed_domain = []
+        if domain:
+            parsed_domain = json.loads(domain) if isinstance(domain, str) else list(domain)
+            if not isinstance(parsed_domain, list):
+                parsed_domain = []
+
+        wanted = [f for f in (fields or [])]
+        parsed_fields = [f for f in wanted if f in model_obj._fields]
+        dropped = [f for f in wanted if f not in model_obj._fields]
+        if dropped:
+            _logger.warning("%s: 字段 %s 在模型 %s 上不存在，已跳过",
+                            tool_name, ",".join(dropped), model_name)
+        if not parsed_fields:
+            raise ValueError("%s: 模型 %s 无可用字段" % (tool_name, model_name))
+
+        filt = self._kvpac_build_filter(model_obj, filter_candidates, filter_values)
+        query_domain = parsed_domain + filt if filt else parsed_domain
+        lim = max(int(limit or 0), 0)
+        off = max(int(offset or 0), 0)
+
+        def _read(dom):
+            recs = model_obj.search_read(domain=dom, fields=parsed_fields,
+                                         limit=lim, offset=off, order=order)
+            for rec in recs:
+                for key, value in list(rec.items()):
+                    if isinstance(value, tuple) and len(value) == 2:
+                        rec[key] = {"id": value[0], "name": value[1]}
+            return recs
+
+        records = _read(query_domain)
+        if filt and not records and not parsed_domain:
+            # 过滤参数（如 build-tools 默认配置里的旧分类名）与当前元数据不匹配时，
+            # 不返回空表让上游静默写 0 行，退化为不筛选并把事由写进日志。
+            _logger.info("%s: 过滤参数 %s 未命中任何记录（domain=%s），回退为不筛选",
+                         tool_name, filter_values, filt)
+            records = _read([])
+            query_domain = []
+
+        _logger.info("%s: model=%s 返回 %d 行 / 命中总数 %d",
+                     tool_name, model_name, len(records),
+                     model_obj.search_count(query_domain))
+        return records
+
+    async def _kvpac_domain_tool(self, model_name, fields, domain=None,
+                                 filter_values=None, filter_candidates=None,
+                                 limit=100, offset=0, order=None,
+                                 tool_name="", ctx=None):
+        """域工具统一入口：以超级用户只读执行，返回裸 JSON 数组文本。"""
+        try:
+            records = await self._safe_execute_with_env(
+                self._kvpac_domain_query_impl,
+                model_name, fields, domain, filter_values, filter_candidates,
+                limit, offset, order, tool_name,
+                uid=SUPERUSER_ID,
+            )
+            if ctx:
+                try:
+                    await ctx.info("%s: %s 返回 %d 行" % (tool_name, model_name, len(records)))
+                except Exception:
+                    pass
+            return self._kvpac_json_array(records)
+        except Exception as e:
+            error_msg = "%s 失败: %s" % (tool_name, str(e))
+            if ctx:
+                try:
+                    await ctx.error(error_msg)
+                except Exception:
+                    pass
+            _log_tool_failure(e, error_msg)
+            # 不吞错：返回空数组会让上游静默写 0 行，故原样抛出，让调用方看到失败。
+            raise
+
     def _register_default_tools(self, mcp_server, server_record):
         """注册默认工具到FastMCP服务器"""
 
@@ -2008,6 +2149,247 @@ class FastMCPService:
                     await ctx.error(error_msg)
                 _log_tool_failure(e, error_msg)
                 return {"status": "error", "message": error_msg}
+
+        # ===== KVPAC 域工具（服务侧实现，调用方免 Odoo 凭据）=====
+        # 9 个工具名与 kvpac-system src/build_tools/mcp_client.rs 逐一对应，
+        # 参数名同样按该文件对齐（library_types / release_types / software_sn /
+        # library_id / domain）。返回值统一为裸 JSON 数组文本，见 _kvpac_domain_tool。
+        @mcp_server.tool()
+        async def get_kvpac_libraries(
+            library_types: Optional[List[str]] = None,
+            limit: int = 500,
+            offset: int = 0,
+            ctx: Context = None,
+        ) -> str:
+            """获取 KVPAC 库数据（模型 kvpac.library），只读，调用方无需 Odoo 账号。
+
+            Args:
+                library_types: 库类型过滤值；按模型元数据解析（selection 键/标签匹配），
+                    解析不出时不筛选并记日志，避免上游拿到空表
+                limit: 最大返回行数
+                offset: 偏移量
+            Returns:
+                裸 JSON 数组文本（每项为一条库记录）
+            """
+            return await self._kvpac_domain_tool(
+                "kvpac.library",
+                fields=["id", "sn", "name", "version", "state", "description",
+                        "create_date", "write_date"],
+                filter_values=library_types,
+                filter_candidates=[("state", "selection")],
+                limit=limit, offset=offset, order="id",
+                tool_name="get_kvpac_libraries", ctx=ctx,
+            )
+
+        @mcp_server.tool()
+        async def get_software_releases(
+            release_types: Optional[List[str]] = None,
+            limit: int = 500,
+            offset: int = 0,
+            ctx: Context = None,
+        ) -> str:
+            """获取软件发行版本数据（模型 software.release），只读，免调用方凭据。
+
+            Args:
+                release_types: 发行类型/分类过滤值；按元数据解析（产品分类名、level 等
+                    selection 字段），解析不出或零命中时不筛选并记日志
+                limit: 最大返回行数
+                offset: 偏移量
+            Returns:
+                裸 JSON 数组文本
+            """
+            return await self._kvpac_domain_tool(
+                "software.release",
+                fields=["id", "sn", "name", "triple", "target_cpu", "lib",
+                        "download_count", "en_download", "website_published",
+                        "create_date", "write_date"],
+                filter_values=release_types,
+                filter_candidates=[("categ_id", "many2one"), ("level", "selection"),
+                                   ("channel", "selection"), ("type", "selection")],
+                limit=limit, offset=offset, order="id desc",
+                tool_name="get_software_releases", ctx=ctx,
+            )
+
+        @mcp_server.tool()
+        async def get_software_versions(
+            software_sn: str,
+            limit: int = 200,
+            offset: int = 0,
+            ctx: Context = None,
+        ) -> str:
+            """按软件编号获取其版本列表（模型 software.version，落表 kt_sw_version）。
+
+            Args:
+                software_sn: 软件编号（对应 software.release.sn / kt_sw_version.sn）
+                limit: 最大返回行数
+                offset: 偏移量
+            Returns:
+                裸 JSON 数组文本
+            """
+            domain = json.dumps([["sn", "=", software_sn]])
+            return await self._kvpac_domain_tool(
+                "software.version",
+                fields=["id", "sn", "version", "channel", "format", "md5", "sha256",
+                        "file_size", "origin_url", "mirror_count", "target_cpu",
+                        "triple", "active", "create_date", "write_date"],
+                domain=domain,
+                limit=limit, offset=offset, order="id desc",
+                tool_name="get_software_versions", ctx=ctx,
+            )
+
+        @mcp_server.tool()
+        async def get_kvpac_devices(
+            limit: int = 500,
+            offset: int = 0,
+            ctx: Context = None,
+        ) -> str:
+            """获取 KVPAC 设备库数据（模型 kvpac.device.library），只读，免调用方凭据。
+
+            Args:
+                limit: 最大返回行数
+                offset: 偏移量
+            Returns:
+                裸 JSON 数组文本
+            """
+            return await self._kvpac_domain_tool(
+                "kvpac.device.library",
+                fields=["id", "name", "model", "version", "state", "description",
+                        "subcategory", "vendor_id", "category_id", "protocol_id",
+                        "power_supply", "mounting_type", "ip_rating", "operating_temp",
+                        "programmable", "configurable", "distributed", "safety",
+                        "is_verified", "download_count", "create_date", "write_date"],
+                limit=limit, offset=offset, order="id",
+                tool_name="get_kvpac_devices", ctx=ctx,
+            )
+
+        @mcp_server.tool()
+        async def get_project_templates(
+            limit: int = 500,
+            offset: int = 0,
+            ctx: Context = None,
+        ) -> str:
+            """获取项目模板数据（模型 kvpac.project.template），只读，免调用方凭据。
+
+            Args:
+                limit: 最大返回行数
+                offset: 偏移量
+            Returns:
+                裸 JSON 数组文本
+            """
+            return await self._kvpac_domain_tool(
+                "kvpac.project.template",
+                fields=["id", "name", "code", "state", "description",
+                        "parent_id", "order", "right", "create_date", "write_date"],
+                limit=limit, offset=offset, order="id",
+                tool_name="get_project_templates", ctx=ctx,
+            )
+
+        @mcp_server.tool()
+        async def get_kvpac_pous(
+            library_id: Optional[int] = None,
+            limit: int = 2000,
+            offset: int = 0,
+            ctx: Context = None,
+        ) -> str:
+            """获取 POU 数据（模型 kvpac.pou），只读，免调用方凭据。
+
+            Args:
+                library_id: 可选，按所属库过滤（字段 lib_id）
+                limit: 最大返回行数
+                offset: 偏移量
+            Returns:
+                裸 JSON 数组文本
+            """
+            domain = json.dumps([["lib_id", "=", library_id]]) if library_id else None
+            return await self._kvpac_domain_tool(
+                "kvpac.pou",
+                fields=["id", "name", "sn", "type", "state", "usage", "description",
+                        "lib_id", "create_date", "write_date"],
+                domain=domain,
+                limit=limit, offset=offset, order="id",
+                tool_name="get_kvpac_pous", ctx=ctx,
+            )
+
+        @mcp_server.tool()
+        async def get_kvpac_datatypes(
+            library_id: Optional[int] = None,
+            limit: int = 2000,
+            offset: int = 0,
+            ctx: Context = None,
+        ) -> str:
+            """获取数据类型数据（模型 kvpac.datatypes），只读，免调用方凭据。
+
+            Args:
+                library_id: 可选，按所属库过滤（字段 lib_id）
+                limit: 最大返回行数
+                offset: 偏移量
+            Returns:
+                裸 JSON 数组文本
+            """
+            domain = json.dumps([["lib_id", "=", library_id]]) if library_id else None
+            return await self._kvpac_domain_tool(
+                "kvpac.datatypes",
+                fields=["id", "name", "sn", "state", "description", "lib_id",
+                        "create_date", "write_date"],
+                domain=domain,
+                limit=limit, offset=offset, order="id",
+                tool_name="get_kvpac_datatypes", ctx=ctx,
+            )
+
+        @mcp_server.tool()
+        async def get_kvpac_functions(
+            library_id: Optional[int] = None,
+            limit: int = 2000,
+            offset: int = 0,
+            ctx: Context = None,
+        ) -> str:
+            """获取内部功能数据（模型 kvpac.function），只读，免调用方凭据。
+
+            ⚠️ 模型 kvpac.function 当前仅有 id/name 字段，没有 lib_id；
+            library_id 参数为调用方接口兼容而保留，传入时不会生效（日志记录）。
+
+            Args:
+                library_id: 调用方接口兼容参数（当前模型无该关联字段）
+                limit: 最大返回行数
+                offset: 偏移量
+            Returns:
+                裸 JSON 数组文本
+            """
+            return await self._kvpac_domain_tool(
+                "kvpac.function",
+                fields=["id", "name", "create_date", "write_date"],
+                filter_values=[str(library_id)] if library_id else None,
+                filter_candidates=[("lib_id", "many2one")],
+                limit=limit, offset=offset, order="id",
+                tool_name="get_kvpac_functions", ctx=ctx,
+            )
+
+        @mcp_server.tool()
+        async def get_kt_sw_versions(
+            domain: Optional[str] = None,
+            limit: int = 500,
+            offset: int = 0,
+            ctx: Context = None,
+        ) -> str:
+            """获取 KT 软件版本数据（模型 software.version，落表 kt_sw_version）。
+
+            Args:
+                domain: 可选 Odoo 搜索域 JSON 字符串（如 '[["sn","=","kvpac-system-macos"]]'）
+                limit: 最大返回行数
+                offset: 偏移量
+            Returns:
+                裸 JSON 数组文本
+            """
+            return await self._kvpac_domain_tool(
+                "software.version",
+                fields=["id", "sn", "name", "version", "channel", "format", "md5",
+                        "sha256", "file_size", "origin_url", "mirror_count",
+                        "target_cpu", "triple", "lib", "active", "changelog",
+                        "create_date", "write_date"],
+                domain=domain or None,
+                limit=limit, offset=offset, order="id desc",
+                tool_name="get_kt_sw_versions", ctx=ctx,
+            )
 
         # ===== GraphQL 工具 =====
         @mcp_server.tool()

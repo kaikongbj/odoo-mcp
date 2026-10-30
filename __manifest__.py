@@ -1,6 +1,6 @@
 {
     'name': 'MCP Server',
-    'version': '18.0.2.3.0',
+    'version': '18.0.2.4.0',
     'category': 'Services/MCP',
     'summary': 'MCP服务器模块',
     'description': """

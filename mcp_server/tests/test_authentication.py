@@ -59,3 +59,32 @@ class TestAPIAuthentication(HttpCase):
         except Exception:
             data = {}
         self.assertEqual(data.get('status'), 'success')
+
+
+from unittest.mock import MagicMock, Mock
+from odoo.exceptions import AccessError
+from odoo.tests.common import TransactionCase
+from ..services.fast_mcp_service import FastMCPService
+
+
+class TestFaqMergeTool(TransactionCase):
+    def test_merge_delegates_to_model(self):
+        env = MagicMock()
+        model = Mock()
+        env.__getitem__.return_value = model
+        record = model.browse.return_value.exists.return_value
+        record.merge_duplicate_faq.return_value = 10
+        result = FastMCPService._merge_faq_impl(None, env, 10, [11])
+        record.check_access.assert_called_once_with('write')
+        record.merge_duplicate_faq.assert_called_once_with([11])
+        self.assertEqual(result['data']['id'], 10)
+
+    def test_merge_denied_before_mutation(self):
+        env = MagicMock()
+        model = Mock()
+        env.__getitem__.return_value = model
+        record = model.browse.return_value.exists.return_value
+        record.check_access.side_effect = AccessError('denied')
+        with self.assertRaises(AccessError):
+            FastMCPService._merge_faq_impl(None, env, 10, [11])
+        record.merge_duplicate_faq.assert_not_called()

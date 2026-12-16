@@ -308,6 +308,14 @@ class FastMCPService:
             "data": data
         }
 
+    def _merge_faq_impl(self, env, record_id, duplicate_ids):
+        record = env['kvpac.faq'].browse(record_id).exists()
+        if not record:
+            raise ValueError("FAQ record not found")
+        record.check_access('write')
+        result = record.merge_duplicate_faq(duplicate_ids)
+        return {"status": "success", "data": {"id": result}}
+
     def _update_odoo_record_impl(self, env, model_name, record_id, values):
         """更新Odoo记录的实现函数
 
@@ -1470,6 +1478,20 @@ class FastMCPService:
                     await ctx.error(error_msg)
                 _logger.error(error_msg)
                 return {"status": "error", "message": error_msg}
+
+        @mcp_server.tool()
+        async def merge_faq(username: str, password: str, record_id: int,
+                            duplicate_ids: list[int], ctx: Context = None) -> Dict[str, Any]:
+            """Merge duplicate FAQ records using the authenticated Odoo user."""
+            try:
+                authorized, user_id = await self._ensure_authorized_ctx(
+                    ctx, server_record.id, username, password)
+                if not authorized:
+                    return {"status": "error", "code": 401, "message": "Unauthorized"}
+                return await self._safe_execute_with_env(
+                    self._merge_faq_impl, record_id, duplicate_ids, uid=user_id)
+            except Exception as exc:
+                return {"status": "error", "message": str(exc)}
 
         @mcp_server.tool()
         async def update_odoo_record(username: str,

@@ -121,6 +121,7 @@ class MCPServer(models.Model):
     server_url = fields.Char('服务器URL', required=True, tracking=True)
     port = fields.Integer('端口', default=10888, tracking=True, help='FastMCP 服务端口，可以修改')
     api_key = fields.Char('API密钥', tracking=True)
+    api_user_id = fields.Many2one('res.users', string='MCP只读用户', domain=[('active', '=', True), ('share', '=', False), ('id', '!=', 1)], tracking=True, help='API Key 认证后绑定的非管理员 Odoo 用户；未配置时拒绝 MCP 调用。')
     active = fields.Boolean('激活状态', default=True, tracking=True)
     auto_start = fields.Boolean('开机自动启动', default=True, help='当 Odoo 启动或模块加载时自动启动该 MCP 服务器')
     state = fields.Selection([
@@ -140,6 +141,13 @@ class MCPServer(models.Model):
     def _compute_resource_count(self):
         for record in self:
             record.resource_count = len(record.resource_ids)
+
+    @api.constrains('api_user_id')
+    def _check_api_user_id(self):
+        for record in self:
+            user = record.api_user_id
+            if user and (not user.active or user.share or user.id == 1):
+                raise ValidationError(_('MCP API 用户必须是启用的内部非管理员用户。'))
 
     @api.constrains('server_url')
     def _check_server_url(self):

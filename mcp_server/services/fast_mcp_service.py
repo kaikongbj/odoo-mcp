@@ -1120,19 +1120,34 @@ class FastMCPService:
             return uid
 
         def _validate_domain(domain, allowed_fields):
-            if not isinstance(domain, list):
-                raise ValueError("domain must be a JSON list")
+            """Accept a bounded flat Odoo domain with allowlisted fields/operators."""
+            if not isinstance(domain, list) or len(domain) > 100:
+                raise ValueError("domain must be a list with at most 100 terms")
+            allowed_operators = {
+                "=", "!=", ">", "<", ">=", "<=", "in", "not in",
+                "like", "ilike", "=like", "=ilike", "not like",
+                "not ilike", "child_of", "parent_of", "=?",
+            }
             for item in domain:
-                if isinstance(item, str) and item in ("&", "|", "!"):
+                if isinstance(item, str):
+                    if item not in ("&", "|", "!"):
+                        raise ValueError("invalid domain logical operator")
                     continue
-                if isinstance(item, (list, tuple)) and len(item) == 3 and isinstance(item[0], str):
-                    if item[0] not in allowed_fields:
-                        raise ValueError("domain field is not allowlisted: %s" % item[0])
-                    continue
-                if isinstance(item, (list, tuple)):
-                    _validate_domain(list(item), allowed_fields)
-                    continue
-                raise ValueError("invalid domain expression")
+                if not isinstance(item, (list, tuple)) or len(item) != 3:
+                    raise ValueError("domain terms must be three-item leaves")
+                field_name, operator, value = item
+                if not isinstance(field_name, str) or field_name not in allowed_fields:
+                    raise ValueError("domain field is not allowlisted")
+                if not isinstance(operator, str) or operator not in allowed_operators:
+                    raise ValueError("domain operator is not allowlisted")
+                if isinstance(value, (dict, tuple)) or (
+                    isinstance(value, list) and (
+                        len(value) > 200 or any(isinstance(part, (dict, list, tuple)) for part in value)
+                    )
+                ):
+                    raise ValueError("domain value has an unsupported structure")
+                if isinstance(value, str) and len(value) > 4096:
+                    raise ValueError("domain value is too long")
             return domain
 
         async def _query(model_name, domain, requested_fields, limit, offset, order, ctx):

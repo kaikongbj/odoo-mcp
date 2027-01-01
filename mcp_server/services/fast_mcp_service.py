@@ -1204,7 +1204,7 @@ class FastMCPService:
             if uid is None:
                 return {"status": "error", "code": 401, "message": "Unauthorized"}
             if not allowed:
-                return {"status": "error", "code": 403, "message": "Model is not allowlisted"
+                return {"status": "error", "code": 403, "message": "Model is not allowlisted"}
 
             def _metadata(env):
                 model = env[model_name]

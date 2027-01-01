@@ -95,20 +95,9 @@ pip install -r requirements.txt
 }
 ```
 
-### 创建记录
+### 写操作
 
-```json
-{
-  "tool": "create_odoo_record", 
-  "arguments": {
-    "model_name": "res.partner",
-    "values": {
-      "name": "新客户",
-      "email": "customer@example.com"
-    }
-  }
-}
-```
+当前 MCP Server 不注册创建、修改、删除或任意模型方法工具。业务写入能力暂不通过该 MCP Endpoint 开放。
 
 ### 获取记录详情
 

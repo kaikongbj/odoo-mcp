@@ -944,7 +944,7 @@ class FastMCPService:
         if not secrets.compare_digest(str(api_key), str(server.api_key)):
             return None
         user = server.api_user_id
-        if not user or not user.exists() or not user.active or user.share or user.id == SUPERUSER_ID:
+        if not user or not user.exists() or not user.active or user.share or user.id == SUPERUSER_ID or not user.has_group('base.group_user') or user.has_group('base.group_system'):
             return None
         return user.id
 

@@ -146,7 +146,7 @@ class MCPServer(models.Model):
     def _check_api_user_id(self):
         for record in self:
             user = record.api_user_id
-            if user and (not user.active or user.share or user.id == 1 or not user.has_group('base.group_user') or user.has_group('base.group_system')):
+            if user and (not user.active or user.share or user.id == 1 or not user.with_user(user).has_group('base.group_user') or user.with_user(user).has_group('base.group_system')):
                 raise ValidationError(_('MCP API 用户必须是启用的内部非管理员用户。'))
 
     @api.constrains('server_url')

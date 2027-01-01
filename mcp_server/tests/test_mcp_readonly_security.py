@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from odoo.exceptions import ValidationError
 from odoo.tests.common import TransactionCase
 
 from odoo.addons.mcp_server.services.fast_mcp_service import (
@@ -87,7 +88,7 @@ class TestMCPReadOnlySecurity(TransactionCase):
 
     def test_system_administrator_cannot_be_bound(self):
         admin = self.env.ref("base.user_admin")
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValidationError):
             self.server.api_user_id = admin
             self.server._check_api_user_id()
 

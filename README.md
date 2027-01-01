@@ -25,9 +25,10 @@ MCP服务器模块是一个基于Odoo 18和Python
     - 支持异步操作和事件处理
 
 4. **API接口**
-    - RESTful API接口，支持外部系统集成
+    - Bearer Token 认证的只读 HTTP 接口
     - JSON格式数据交换
-    - 支持服务器和资源管理
+    - 按绑定的 Odoo 内部用户 ACL/Record Rules 读取服务器与资源信息
+    - MCP 工具仅开放模型/字段白名单内的只读查询
 
 ## 技术架构
 
@@ -127,7 +128,7 @@ MCP服务器模块提供以下API接口：
 1. **获取服务器列表**
     - URL: `/api/mcp/servers`
     - 方法: GET
-    - 认证: API密钥
+    - 认证: HTTP Authorization Bearer Token
     - 返回: 服务器列表JSON
 
 2. **获取资源列表**
@@ -149,27 +150,17 @@ MCP服务器模块提供以下API接口：
     - 认证: API密钥
     - 返回: FastMCP响应
 
-5. **启动FastMCP服务器**
-    - URL: `/api/mcp/server/<server_id>/start`
-    - 方法: POST
-    - 认证: API密钥
-    - 返回: 操作结果JSON
-
-6. **停止FastMCP服务器**
-    - URL: `/api/mcp/server/<server_id>/stop`
-    - 方法: POST
-    - 认证: API密钥
-    - 返回: 操作结果JSON
-
-7. **健康检查**
+5. **健康检查**
     - URL: `/api/mcp/server/{id}/health`
     - 方法: GET
     - 认证: API密钥
     - 返回: `status` 与 `data.listening` 指示监听状态
 
+GraphQL HTTP 路由以及远程 HTTP 启停路由已移除。服务器启停仅能通过 Odoo 管理界面执行。所有只读 HTTP 路由都必须使用配置中绑定的非管理员内部用户身份。
+
 ### FastMCP使用
 
-FastMCP框架允许您注册工具和资源，以供大型语言模型(LLM)使用。
+FastMCP框架当前仅注册经过模型/字段白名单限制的只读工具，不注册 MCP Resources。
 
 **工具示例**:
 

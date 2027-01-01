@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import secrets
 import socket
 import threading
 import time
@@ -14,6 +15,25 @@ from odoo import api, fields, SUPERUSER_ID
 from odoo.exceptions import AccessError, AccessDenied, UserError
 
 _logger = logging.getLogger(__name__)
+
+READ_ONLY_MODEL_FIELDS = {
+    "res.partner": {"id", "name", "display_name", "email", "phone", "mobile", "is_company", "company_type", "customer_rank", "supplier_rank"},
+    "product.product": {"id", "name", "display_name", "default_code", "barcode", "list_price", "active", "product_tmpl_id", "uom_id"},
+    "sale.order": {"id", "name", "date_order", "state", "partner_id", "amount_total", "currency_id", "company_id", "user_id"},
+    "purchase.order": {"id", "name", "date_order", "state", "partner_id", "amount_total", "currency_id", "company_id", "user_id"},
+    "mrp.production": {"id", "name", "product_id", "product_qty", "qty_producing", "state", "date_start", "date_finished", "company_id"},
+    "mrp.bom": {"id", "name", "code", "product_tmpl_id", "product_qty", "type", "company_id"},
+    "stock.picking": {"id", "name", "scheduled_date", "date_done", "state", "picking_type_id", "partner_id", "origin", "company_id"},
+    "stock.quant": {"id", "product_id", "location_id", "quantity", "reserved_quantity", "lot_id", "company_id"},
+    "account.move": {"id", "name", "date", "move_type", "state", "partner_id", "amount_total", "currency_id", "payment_state", "company_id"},
+    "crm.lead": {"id", "name", "type", "stage_id", "partner_id", "expected_revenue", "probability", "date_deadline", "user_id", "company_id"},
+    "project.task": {"id", "name", "project_id", "stage_id", "user_ids", "date_deadline", "priority", "state", "company_id"},
+    "hr.employee": {"id", "name", "job_title", "department_id", "work_email", "work_phone", "company_id"},
+    "repair.order": {"id", "name", "product_id", "partner_id", "state", "schedule_date", "user_id", "company_id"},
+    "kvpac.hmi.widgets": {"id", "name", "widget_name", "description", "state", "pb_def"},
+    "kvpac.hmi.style": {"id", "name", "widget_name", "description", "state", "pb_def"},
+    "kvpac.user": {"id", "name"},
+}
 
 
 class SafeDatabaseManager:
@@ -122,7 +142,7 @@ class FastMCPService:
             _logger.info("开始注册默认工具")
             self._register_default_tools(mcp_server, server_record)
             _logger.info("开始注册默认资源")
-            self._register_default_resources(mcp_server, server_record)
+            # MCP resources are disabled; only authenticated read-only tools are exposed.
 
             self.mcp_servers[server_id] = mcp_server
             _logger.info("为服务器 %s 创建了新的FastMCP实例，实例详情: %s", server_record.name, mcp_server)
@@ -914,133 +934,19 @@ class FastMCPService:
             }
         }
 
-    def _authenticate_user_impl(self, env, username: str, password: str) -> Optional[int]:
-        """验证用户凭据，返回用户 ID
-        使用 Odoo 18 的密码验证机制
-        """
-        try:
-            # 查找用户
-            user = env['res.users'].sudo().search([('login', '=', username)], limit=1)
-            if not user:
-                _logger.warning("MCP 认证失败: 用户不存在 - %s", username)
-                return None
-            
-            # 获取存储的密码哈希
-            env.cr.execute("SELECT COALESCE(password, '') FROM res_users WHERE id=%s", [user.id])
-            [hashed] = env.cr.fetchone()
-            
-            if not hashed:
-                _logger.warning("MCP 认证失败: 用户没有设置密码 - %s", username)
-                return None
-            
-            # 使用 Odoo 的 CryptContext 验证密码
-            # Odoo 18 使用 pbkdf2_sha512
-            ctx = env['res.users']._crypt_context()
-            try:
-                valid = ctx.verify(password, hashed)
-            except Exception as verify_err:
-                _logger.error("密码验证异常: %s", str(verify_err))
-                valid = False
-            
-            if valid:
-                _logger.info("MCP 认证成功: username=%s, user_id=%s", username, user.id)
-                return user.id
-            else:
-                _logger.warning("MCP 认证失败: 密码错误 - %s", username)
-                return None
-        except Exception as e:
-            _logger.error("MCP 认证异常: %s", str(e))
-            return None
-            
-            # 获取存储的密码哈希
-            env.cr.execute("SELECT COALESCE(password, '') FROM res_users WHERE id=%s", [user.id])
-            [hashed] = env.cr.fetchone()
-            
-            if not hashed:
-                _logger.warning("MCP 认证失败: 用户没有设置密码 - %s", username)
-                return None
-            
-            # 使用 passlib 验证密码
-            ctx = CryptContext(schemes=['pbkdf2_sha512', 'plaintext'])
-            try:
-                valid = ctx.verify(password, hashed)
-            except Exception:
-                valid = False
-            
-            if valid:
-                _logger.info("MCP 认证成功: username=%s, user_id=%s", username, user.id)
-                return user.id
-            else:
-                _logger.warning("MCP 认证失败: 密码错误 - %s", username)
-                return None
-        except Exception as e:
-            _logger.error("MCP 认证异常: %s", str(e))
-            return None
-            
-            # 获取存储的密码哈希
-            env.cr.execute("SELECT COALESCE(password, '') FROM res_users WHERE id=%s", [user.id])
-            [hashed] = env.cr.fetchone()
-            
-            if not hashed:
-                _logger.warning("MCP 认证失败: 用户没有设置密码 - %s", username)
-                return None
-            
-            # 使用 Odoo 的密码验证
-            valid, replacement = env.cr._crypt_context.verify_and_update(password, hashed)
-            
-            if valid:
-                _logger.info("MCP 认证成功: username=%s, user_id=%s", username, user.id)
-                return user.id
-            else:
-                _logger.warning("MCP 认证失败: 密码错误 - %s", username)
-                return None
-        except Exception as e:
-            _logger.error("MCP 认证异常: %s", str(e))
-            return None
-        except Exception as e:
-            _logger.error("MCP 认证异常: %s", str(e))
-            return None
-    def _authorize_api_key_impl(self, env, api_key: Optional[str], server_id: int) -> bool:
-        """授权检查实现：校验 api_key 是否匹配给定服务器
-
-        要求：
-        - api_key 必填且与目标 mcp.server 记录的 api_key 一致
-        - 服务器必须 active=True
-        """
-        _logger.debug("🔐 开始授权检查: server_id=%s, token=%s", server_id,
-                      f"***{api_key[-4:]}" if api_key and len(api_key) > 4 else "None")
-        _logger.debug("🎫 认证令牌来源: %s", "serverAuthToken" if api_key else "无令牌")
-
+    def _authorize_api_key_impl(self, env, api_key: Optional[str], server_id: int) -> Optional[int]:
+        """Validate the server token and return its explicitly bound non-admin Odoo user."""
         if not api_key:
-            _logger.warning("授权失败: API Key 为空 (server_id=%s)", server_id)
-            raise ValueError("Unauthorized")
-
-        # 查找服务器记录
-        srv = env['mcp.server'].sudo().browse(server_id)
-        if not srv.exists():
-            _logger.warning("授权失败: 服务器记录不存在 (server_id=%s)", server_id)
-            raise ValueError("Unauthorized")
-
-        if not srv.active:
-            _logger.warning("授权失败: 服务器未激活 (server_id=%s, name='%s')", server_id, srv.name)
-            raise ValueError("Unauthorized")
-
-        # 记录服务器信息（用于调试）
-        _logger.debug("找到服务器记录: id=%s, name='%s', active=%s", srv.id, srv.name, srv.active)
-
-        # 精确匹配该服务器的 api_key
-        expected_key = str(srv.api_key or '')
-        provided_key = str(api_key)
-
-        if provided_key != expected_key:
-            _logger.warning("授权失败: API Key 不匹配 (server_id=%s, name='%s', provided=%s, expected=%s)",
-                            server_id, srv.name,
-                            f"***{provided_key[-4:]}" if len(provided_key) > 4 else provided_key,
-                            f"***{expected_key[-4:]}" if len(expected_key) > 4 else "empty")
-            raise ValueError("Unauthorized")
-
-        _logger.info("授权成功: server_id=%s, name='%s'", server_id, srv.name)
-        return True
+            return None
+        server = env["mcp.server"].sudo().browse(server_id)
+        if not server.exists() or not server.active or not server.api_key:
+            return None
+        if not secrets.compare_digest(str(api_key), str(server.api_key)):
+            return None
+        user = server.api_user_id
+        if not user or not user.exists() or not user.active or user.share or user.id == SUPERUSER_ID:
+            return None
+        return user.id
 
     def _log_client_connection_info(self, ctx: Optional[Context]) -> None:
         """记录客户端连接信息，包括所有环境变量和上下文数据"""
@@ -1172,902 +1078,187 @@ class FastMCPService:
             _logger.debug("记录客户端连接信息时出错: %s", str(e))
 
     def _extract_api_key_from_ctx(self, ctx: Optional[Context]) -> Optional[str]:
-        """仅从 HTTP 请求头中提取 api_key。
-
-        安全准则：不从服务器自身进程环境变量读取，避免"未提供 api_key 也能通过"的风险。
-
-        使用 FastMCP 的 get_http_headers() 函数获取 HTTP 请求头。
-        """
-        _logger.info("🚀 开始从 HTTP 请求头提取 API Key")
-
-        # 方法1：使用 FastMCP 的 get_http_headers() 获取请求头
+        """Accept only Authorization: Bearer; reject custom token headers and tool arguments."""
         try:
             from fastmcp.server.dependencies import get_http_headers
             headers = get_http_headers(include_all=True)
-            _logger.info("✅ 获取到 HTTP Headers: %s", list(headers.keys()))
+            value = headers.get("authorization") or headers.get("Authorization")
+            if not isinstance(value, str) or not value.startswith("Bearer "):
+                return None
+            token = value[7:].strip()
+            return token or None
+        except Exception as exc:
+            _logger.debug("Unable to read MCP Authorization header: %s", exc)
+            return None
 
-            # 检查 Authorization Bearer token
-            auth_header = headers.get("authorization") or headers.get("Authorization")
-            if auth_header and str(auth_header).startswith("Bearer "):
-                token = str(auth_header)[7:]
-                _logger.info("✅ 从 Authorization Bearer header 提取到 API Key: %s", f"***{token[-4:]}")
-                return token
-
-            # 检查自定义认证 header (serverAuthToken)
-            server_auth = headers.get("serverauthtoken") or headers.get("serverAuthToken")
-            if server_auth:
-                _logger.info("✅ 从 serverAuthToken header 提取到 API Key: %s", f"***{server_auth[-4:]}")
-                return str(server_auth)
-
-            # 检查其他可能的认证 header
-            for header_name, header_value in headers.items():
-                if any(token_hint in header_name.lower() for token_hint in ['token', 'auth', 'key']):
-                    if header_name.lower() not in ['authorization']:
-                        _logger.info("✅ 从自定义 header '%s' 提取到 API Key", header_name)
-                        return str(header_value)
-
-        except Exception as e:
-            _logger.debug("获取 HTTP Headers 失败: %s", str(e))
-
-        _logger.warning("⚠️  未在 HTTP Headers 中找到 API Key")
-        return None
-
-    async def _ensure_authorized_ctx(self, ctx: Optional[Context], server_id: int, username: str, password: str) -> tuple[bool, Optional[int]]:
-        """
-        统一授权入口
-
-        Args:
-            ctx: FastMCP Context
-            server_id: MCP 服务器 ID
-            username: Odoo 用户名（必填）
-            password: Odoo 密码（必填）
-
-        Returns:
-            (is_authorized, user_id)
-            - (True, 5): 用户认证成功，用户 ID=5
-            - (True, 1): 管理员模式（未提供用户凭据，使用 API Key）
-            - (False, None): 认证失败
-        """
-        _logger.debug("🚀 开始统一授权检查: server_id=%s, username=%s", server_id, username or "None")
-
+    async def _ensure_authorized_ctx(self, ctx: Optional[Context], server_id: int) -> tuple[bool, Optional[int]]:
+        """Authenticate the bearer token and bind it to a configured least-privilege Odoo user."""
         try:
-            # 1. 如果提供了用户凭据，验证用户
-            if username and password:
-                _logger.debug("🔐 使用用户名/密码认证")
-                user_id = await self._safe_execute_with_env(
-                    self._authenticate_user_impl, username, password
-                )
-                if user_id:
-                    _logger.info("🎉 用户认证成功: server_id=%s, username=%s, user_id=%s", server_id, username, user_id)
-                    return (True, user_id)
-                else:
-                    _logger.warning("💥 用户认证失败: username=%s", username)
-                    return (False, None)
-
-            # 2. 未提供用户凭据，验证服务器 API Key（管理员模式）
-            _logger.debug("🔐 使用 API Key 认证（管理员模式）")
             key = self._extract_api_key_from_ctx(ctx)
-            if key:
-                _logger.debug("✅ 成功提取到认证令牌: %s", f"***{key[-4:]}" if len(key) > 4 else "***")
-            else:
-                _logger.warning("❌ 未能提取到有效的 serverAuthToken")
-
-            ok = await self._safe_execute_with_env(self._authorize_api_key_impl, key, server_id)
-            if ok:
-                _logger.info("🎉 API Key 授权成功: server_id=%s (管理员模式)", server_id)
-                return (True, SUPERUSER_ID)
-            else:
-                _logger.error("💥 API Key 授权失败: server_id=%s", server_id)
+            if not key:
                 return (False, None)
-        except Exception as e:
-            _logger.error("授权检查异常: %s", str(e))
-            _logger.debug("授权检查异常详情: %s", traceback.format_exc())
-
+            user_id = await self._safe_execute_with_env(self._authorize_api_key_impl, key, server_id)
+            if not user_id or user_id == SUPERUSER_ID:
+                return (False, None)
+            return (True, user_id)
+        except Exception as exc:
+            _logger.warning("MCP authorization rejected: %s", exc)
             if ctx:
                 try:
                     await ctx.error("Unauthorized")
-                except Exception as ctx_err:
-                    _logger.debug("发送错误消息到上下文失败: %s", str(ctx_err))
-
-            return (False, None)
-
-    async def _graphql_impl(self, server_id: int, query: str, variables: Optional[Dict[str, Any]], ctx: Optional[Context], username: str, password: str) -> Dict[str, Any]:
-        """GraphQL 执行实现，供工具委托调用"""
-        try:
-            is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_id, username, password)
-            if not is_authorized:
-                return {"errors": ["Unauthorized"], "code": 401}
-            from .graphql_schema import build_schema
-            schema = build_schema()
-
-            def sync_op(env):
-                return schema.execute(
-                    query,
-                    variable_values=(variables or {}),
-                    context_value={"env": env},
-                )
-
-            result = await self._safe_execute_with_env(lambda env: sync_op(env), uid=user_id)
-            payload: Dict[str, Any] = {}
-            if getattr(result, "errors", None):
-                payload["errors"] = [str(e) for e in result.errors]
-            if getattr(result, "data", None) is not None:
-                payload["data"] = result.data
-
-            if ctx:
-                if payload.get("errors"):
-                    await ctx.error(f"GraphQL 执行出现 {len(payload['errors'])} 个错误")
-                else:
-                    await ctx.info("GraphQL 查询执行成功")
-            return payload
-        except AccessError as e:
-            error_msg = f"权限不足: {str(e)}"
-            if ctx:
-                await ctx.error(error_msg)
-            _logger.warning("权限错误: %s", str(e))
-            return {"errors": [error_msg], "code": 403}
-        except Exception as e:
-            _logger.error("GraphQL 执行失败: %s", str(e))
-            if ctx:
-                try:
-                    await ctx.error(f"GraphQL 执行失败: {str(e)}")
                 except Exception:
                     pass
-            return {"errors": [str(e)]}
+            return (False, None)
 
     def _register_default_tools(self, mcp_server, server_record):
-        """注册默认工具到FastMCP服务器"""
+        """Expose only explicitly allowlisted read-only tools."""
 
-        # ===== Odoo数据访问工具 =====
-        @mcp_server.tool()
-        async def query_odoo_model(username: str,
-            password: str,
-            
-            model_name: str,
-            domain: Optional[str] = None,
-            fields: Optional[str] = None,
-            limit: int = 100,
-            offset: int = 0,
-            order: Optional[str] = None,
-            ctx: Context = None,
-        ) -> Dict[str, Any]:
-            """查询任意Odoo模型的数据
+        async def _authorized_user(ctx):
+            ok, uid = await self._ensure_authorized_ctx(ctx, server_record.id)
+            if not ok or not uid or uid == SUPERUSER_ID:
+                return None
+            return uid
 
-            Args:
-                model_name: Odoo模型名称 (例如 'res.partner', 'product.template')
-                domain: 搜索域JSON字符串 (例如 '[["is_company", "=", true]]')
-                fields: 要获取的字段JSON字符串 (例如 '["name", "email", "phone"]')
-                limit: 最大返回记录数
-                offset: 记录偏移量
-                order: 排序字段和方向 (例如 'name ASC')
-                username: Odoo 用户名（可选，不提供则使用管理员权限）
-                password: Odoo 密码（可选，与 username 配合使用）
+        def _validate_domain(domain, allowed_fields):
+            if not isinstance(domain, list):
+                raise ValueError("domain must be a JSON list")
+            for item in domain:
+                if isinstance(item, str) and item in ("&", "|", "!"):
+                    continue
+                if isinstance(item, (list, tuple)) and len(item) == 3 and isinstance(item[0], str):
+                    if item[0] not in allowed_fields:
+                        raise ValueError("domain field is not allowlisted: %s" % item[0])
+                    continue
+                if isinstance(item, (list, tuple)):
+                    _validate_domain(list(item), allowed_fields)
+                    continue
+                raise ValueError("invalid domain expression")
+            return domain
 
-            Returns:
-                包含查询结果的字典
-            """
-            try:
-                # 授权校验
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-                if ctx:
-                    await ctx.info(f"开始查询模型 '{model_name}' (user_id={user_id})")
-
-                # 使用安全执行方法（指定用户 ID）
-                result = await self._safe_execute_with_env(
-                    self._query_odoo_model_impl,
-                    model_name, domain, fields, limit, offset, order,
-                    uid=user_id
-                )
-
-                if ctx:
-                    data = result.get('data', {})
-                    count = data.get('count', 0)
-                    total_count = data.get('total_count', 0)
-                    await ctx.info(f"从 '{model_name}' 查询到 {count} 条记录 (共 {total_count} 条)")
-
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.warning("权限错误: %s", str(e))
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                error_msg = f"查询Odoo模型失败: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
-
-        @mcp_server.tool()
-        async def get_odoo_record(username: str,
-            password: str,
-            
-            model_name: str,
-            record_id: int,
-             ctx: Context = None
-        ) -> Dict[str, Any]:
-            """获取Odoo中指定记录的详细信息
-
-            Args:
-                model_name: Odoo模型名称 (例如 'res.partner')
-                record_id: 记录ID
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-
-            Returns:
-                包含记录详细信息的字典
-            """
-            try:
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-                result = await self._safe_execute_with_env(
-                    self._get_odoo_record_impl,
-                    model_name, record_id,
-                    uid=user_id
-                )
-                if ctx:
-                    await ctx.info(f"成功获取模型 '{model_name}' 中ID为 {record_id} 的记录")
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.warning("权限错误: %s", str(e))
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                error_msg = f"获取Odoo记录失败: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
-
-        @mcp_server.tool()
-        async def create_odoo_record(username: str,
-            password: str,
-            
-            model_name: str,
-            values: Dict[str, Any],
-             ctx: Context = None
-        ) -> Dict[str, Any]:
-            """在Odoo中创建新记录
-
-            Args:
-                model_name: Odoo模型名称 (例如 'res.partner')
-                values: 要创建的记录的字段值
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-
-            Returns:
-                包含新创建记录信息的字典
-            """
-            try:
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-                result = await self._safe_execute_with_env(
-                    self._create_odoo_record_impl,
-                    model_name, values,
-                    uid=user_id
-                )
-                if ctx:
-                    data = result.get('data', {})
-                    record_id = data.get('id', 'unknown')
-                    await ctx.info(f"在模型 '{model_name}' 中成功创建了新记录，ID: {record_id}")
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.warning("权限错误: %s", str(e))
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                error_msg = f"创建Odoo记录失败: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
-
-        @mcp_server.tool()
-        async def update_odoo_record(username: str,
-            password: str,
-            
-            model_name: str,
-            record_id: int,
-            values: Dict[str, Any],
-             ctx: Context = None
-        ) -> Dict[str, Any]:
-            """更新Odoo中的记录
-
-            Args:
-                model_name: Odoo模型名称 (例如 'res.partner')
-                record_id: 要更新的记录ID
-                values: 要更新的字段值
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-
-            Returns:
-                包含更新后记录信息的字典
-            """
-            try:
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-                result = await self._safe_execute_with_env(
-                    self._update_odoo_record_impl,
-                    model_name, record_id, values,
-                    uid=user_id
-                )
-                if ctx:
-                    await ctx.info(f"成功更新了模型 '{model_name}' 中ID为 {record_id} 的记录")
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.warning("权限错误: %s", str(e))
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                error_msg = f"更新Odoo记录失败: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
-
-        @mcp_server.tool()
-        async def delete_odoo_record(username: str,
-            password: str,
-            
-            model_name: str,
-            record_id: int,
-             ctx: Context = None
-        ) -> Dict[str, Any]:
-            """删除Odoo中的记录
-
-            Args:
-                model_name: Odoo模型名称 (例如 'res.partner')
-                record_id: 要删除的记录ID
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-
-            Returns:
-                删除操作的结果
-            """
-            try:
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-                result = await self._safe_execute_with_env(
-                    self._delete_odoo_record_impl,
-                    model_name, record_id,
-                    uid=user_id
-                )
-                if ctx:
-                    data = result.get('data', {})
-                    record_name = data.get('record_name', f'ID: {record_id}')
-                    await ctx.info(f"成功删除了模型 '{model_name}' 中的记录: {record_name}")
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.warning("权限错误: %s", str(e))
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                error_msg = f"删除Odoo记录失败: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
-
-        @mcp_server.tool()
-        async def get_odoo_model_metadata(username: str,
-            password: str,
-            
-            model_name: str,
-             ctx: Context = None
-        ) -> Dict[str, Any]:
-            """获取Odoo模型的元数据信息，包括字段定义等
-
-            Args:
-                model_name: Odoo模型名称 (例如 'res.partner')
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-
-            Returns:
-                包含模型元数据信息的字典
-            """
-            try:
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-                result = await self._safe_execute_with_env(
-                    self._get_odoo_model_metadata_impl,
-                    model_name,
-                    uid=user_id
-                )
-                if ctx:
-                    await ctx.info(f"成功获取模型 '{model_name}' 的元数据信息")
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.warning("权限错误: %s", str(e))
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                error_msg = f"获取Odoo模型元数据失败: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
-
-        # ===== KVPAC HMI / user directory read tools =====
-        async def query_kvpac_directory_model(model_name, domain, field_names, limit, offset, ctx):
-            """通过现有安全 Odoo 查询通道读取 KVPAC 目录模型。"""
-            is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, "", "")
-            if not is_authorized:
+        async def _query(model_name, domain, requested_fields, limit, offset, order, ctx):
+            uid = await _authorized_user(ctx)
+            if uid is None:
                 return {"status": "error", "code": 401, "message": "Unauthorized"}
-            if (type(limit) is not int or not 1 <= limit <= 500
-                    or type(offset) is not int or offset < 0):
-                return {"status": "error", "message": "limit must be an integer between 1 and 500; offset must be a non-negative integer"}
+            allowed = READ_ONLY_MODEL_FIELDS.get(model_name)
+            if not allowed:
+                return {"status": "error", "code": 403, "message": "Model is not allowlisted"}
+            if type(limit) is not int or not 1 <= limit <= 200 or type(offset) is not int or offset < 0:
+                return {"status": "error", "message": "limit must be 1..200 and offset must be non-negative"}
             try:
-                import json
-                result = await self._safe_execute_with_env(
-                    self._query_odoo_model_impl,
-                    model_name,
-                    json.dumps(domain, ensure_ascii=False),
-                    json.dumps(field_names, ensure_ascii=False),
-                    limit,
-                    offset,
-                    "name ASC, id ASC",
-                    uid=user_id,
+                parsed_domain = json.loads(domain) if isinstance(domain, str) else (domain or [])
+                _validate_domain(parsed_domain, allowed)
+                parsed_fields = json.loads(requested_fields) if isinstance(requested_fields, str) else requested_fields
+                if parsed_fields is None:
+                    parsed_fields = sorted(allowed)
+                if not isinstance(parsed_fields, list) or not parsed_fields:
+                    raise ValueError("fields must be a non-empty list")
+                if any(not isinstance(name, str) or name not in allowed for name in parsed_fields):
+                    raise ValueError("requested field is not allowlisted")
+                safe_order = None
+                if order:
+                    terms = []
+                    for term in order.split(","):
+                        parts = term.strip().split()
+                        if not parts or parts[0] not in allowed or len(parts) > 2 or (len(parts) == 2 and parts[1].lower() not in ("asc", "desc")):
+                            raise ValueError("order field is not allowlisted")
+                        terms.append(" ".join(parts))
+                    safe_order = ", ".join(terms)
+                return await self._safe_execute_with_env(
+                    self._query_odoo_model_impl, model_name,
+                    json.dumps(parsed_domain), json.dumps(parsed_fields),
+                    limit, offset, safe_order, uid=uid
                 )
-                if ctx:
-                    data = result.get("data", {})
-                    await ctx.info(
-                        "从 '%s' 查询到 %s 条记录（总计 %s）" % (
-                            model_name, data.get("count", 0), data.get("total_count", 0)
-                        )
-                    )
-                return result
-            except Exception as e:
-                error_msg = "查询 KVPAC 目录模型 '%s' 失败: %s" % (model_name, str(e))
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
+            except AccessError as exc:
+                return {"status": "error", "code": 403, "message": "Access denied: %s" % exc}
+            except Exception as exc:
+                return {"status": "error", "message": str(exc)}
 
         @mcp_server.tool()
-        async def get_hmi_widgets(
-                name: Optional[str] = None,
-                widget_name: Optional[str] = None,
-                state: Optional[str] = None,
-                limit: int = 100,
-                offset: int = 0,
-                ctx: Context = None
-        ) -> Dict[str, Any]:
-            """查询 KVPAC HMI 控件目录；不返回二进制预览图。"""
-            domain = []
-            if name:
-                domain.append(["name", "ilike", name])
-            if widget_name:
-                domain.append(["widget_name", "ilike", widget_name])
-            if state:
-                if state not in ("draft", "live", "expired"):
-                    return {"status": "error", "message": "state must be draft, live, or expired"}
-                domain.append(["state", "=", state])
-            return await query_kvpac_directory_model(
-                "kvpac.hmi.widgets", domain,
-                ["id", "name", "widget_name", "description", "state", "pb_def"],
-                limit, offset, ctx
-            )
-
-        @mcp_server.tool()
-        async def get_hmi_styles(
-                name: Optional[str] = None,
-                widget_name: Optional[str] = None,
-                state: Optional[str] = None,
-                limit: int = 100,
-                offset: int = 0,
-                ctx: Context = None
-        ) -> Dict[str, Any]:
-            """查询 KVPAC HMI 样式目录；不返回二进制预览图。"""
-            domain = []
-            if name:
-                domain.append(["name", "ilike", name])
-            if widget_name:
-                domain.append(["widget_name", "ilike", widget_name])
-            if state:
-                if state not in ("draft", "live", "expired"):
-                    return {"status": "error", "message": "state must be draft, live, or expired"}
-                domain.append(["state", "=", state])
-            return await query_kvpac_directory_model(
-                "kvpac.hmi.style", domain,
-                ["id", "name", "widget_name", "description", "state", "pb_def"],
-                limit, offset, ctx
-            )
-
-        @mcp_server.tool()
-        async def get_users(
-                name: Optional[str] = None,
-                limit: int = 100,
-                offset: int = 0,
-                ctx: Context = None
-        ) -> Dict[str, Any]:
-            """查询 KVPAC 用户目录（kvpac.user），仅返回 ID 和显示名称。"""
-            domain = []
-            if name:
-                domain.append(["name", "ilike", name])
-            return await query_kvpac_directory_model(
-                "kvpac.user", domain, ["id", "name"], limit, offset, ctx
-            )
-
-        # ===== MCP资源管理工具 =====
-        @mcp_server.tool()
-        async def list_resources(
-            username: str, password: str, ctx: Context = None
-        ) -> Dict[str, Any]:
-            """列出当前MCP服务器上的所有可用资源
-
-            Args:
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-            """
-            try:
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-                result = await self._safe_execute_with_env(
-                    self._list_resources_impl,
-                    server_record.id,
-                    uid=user_id
-                )
-                if ctx:
-                    data = result.get('data', [])
-                    await ctx.info(f"获取到 {len(data)} 个资源")
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.warning("权限错误: %s", str(e))
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                if ctx:
-                    await ctx.error(f"获取资源列表失败: {str(e)}")
-                _logger.error("FastMCP工具list_resources失败: %s", str(e))
-                return {"status": "error", "message": str(e)}
-
-        @mcp_server.tool()
-        async def get_resource_content(
-            resource_uri: str,
-            username: str, password: str, ctx: Context = None
-        ) -> Dict[str, Any]:
-            """获取指定URI的资源内容
-
-            Args:
-                resource_uri: 资源URI
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-            """
-            try:
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-                result = await self._safe_execute_with_env(
-                    self._get_resource_content_impl,
-                    server_record.id,
-                    resource_uri,
-                    uid=user_id
-                )
-                if ctx:
-                    data = result.get('data', {})
-                    resource_name = data.get('name', resource_uri)
-                    await ctx.info(f"成功获取资源: {resource_name}")
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.warning("权限错误: %s", str(e))
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                if ctx:
-                    await ctx.error(f"获取资源内容失败: {str(e)}")
-                _logger.error("FastMCP工具get_resource_content失败: %s", str(e))
-                return {"status": "error", "message": str(e)}
-
-        # ===== 模型方法调用工具 =====
-        @mcp_server.tool()
-        async def execute_model_method(username: str,
-            password: str,
-            
-            model_name: str,
-            method_name: str,
-            record_ids: list,
-            args: Optional[list] = None,
-            kwargs: Optional[Dict[str, Any]] = None,
-            ctx: Context = None,
-        ) -> Dict[str, Any]:
-            """执行 Odoo 模型的业务方法
-
-            Args:
-                model_name: Odoo 模型名称 (例如 'sale.order', 'stock.picking')
-                method_name: 要调用的方法名称 (例如 'action_confirm', 'button_validate')
-                record_ids: 要操作的记录 ID 列表
-                args: 传递给方法的额外位置参数（可选）
-                kwargs: 传递给方法的额外关键字参数（可选）
-                username: Odoo 用户名（可选，不提供则使用管理员权限）
-                password: Odoo 密码（可选，与 username 配合使用）
-
-            Returns:
-                包含方法执行结果的字典
-
-            Examples:
-                # 确认销售订单
-                execute_model_method('sale.order', 'action_confirm', [1, 2])
-
-                # 验证库存移动
-                execute_model_method('stock.picking', 'button_validate', [5])
-
-                # 带参数的方法调用
-                execute_model_method('account.move', 'action_post', [10])
-            """
-            try:
-                # 授权校验
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-                if ctx:
-                    await ctx.info(f"开始执行方法 '{model_name}.{method_name}' (user_id={user_id})")
-
-                # 使用安全执行方法
-                result = await self._safe_execute_with_env(
-                    self._execute_model_method_impl,
-                    model_name, method_name, record_ids, args, kwargs,
-                    uid=user_id
-                )
-
-                if ctx:
-                    await ctx.info(f"成功执行方法 '{model_name}.{method_name}'")
-
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.warning("权限错误: %s", str(e))
-                return {"status": "error", "code": 403, "message": error_msg}
-            except UserError as e:
-                error_msg = f"业务错误: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.warning("业务错误: %s", str(e))
-                return {"status": "error", "code": 400, "message": error_msg}
-            except Exception as e:
-                error_msg = f"执行模型方法失败: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
-
-        # ===== 消息发送工具 =====
-        @mcp_server.tool()
-        async def send_odoo_message(username: str,
-            password: str,
-            
-            body: str,
-            channel_id: Optional[int] = None,
-            partner_ids: Optional[list] = None,
-            model: Optional[str] = None,
-            res_id: Optional[int] = None,
-            subject: Optional[str] = None,
-            ctx: Context = None,
-        ) -> Dict[str, Any]:
-            """发送 Odoo 消息/通知
-
-            Args:
-                body: 消息内容（支持 HTML 格式）
-                channel_id: 频道/群组 ID（可选，发送到群聊）
-                partner_ids: 收件人 ID 列表（可选，发送给个人）
-                model: 关联模型名称（可选，在业务记录上留言）
-                res_id: 关联记录 ID（可选，与 model 配合使用）
-                subject: 消息主题（可选）
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-
-            Returns:
-                包含发送结果的字典
-
-            Examples:
-                # 发送到群聊
-                send_odoo_message(body="通知内容", channel_id=1)
-
-                # 发送给个人
-                send_odoo_message(body="消息内容", partner_ids=[13, 46])
-
-                # 在销售订单上留言
-                send_odoo_message(body="备注内容", model="sale.order", res_id=1)
-            """
-            try:
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-
-                if ctx:
-                    target = f"频道 {channel_id}" if channel_id else f"用户 {partner_ids}" if partner_ids else "系统消息"
-                    await ctx.info(f"开始发送消息到 {target}")
-
-                result = await self._safe_execute_with_env(
-                    self._send_odoo_message_impl,
-                    body, channel_id, partner_ids, model, res_id, subject,
-                    uid=user_id
-                )
-
-                if ctx:
-                    await ctx.info("消息发送成功")
-
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                error_msg = f"发送消息失败: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
-
-        # ===== 消息历史工具 =====
-        @mcp_server.tool()
-        async def get_channel_messages(
-            username: str,
-            password: str,
-            channel_id: int,
-            limit: int = 50,
-            before_id: Optional[int] = None,
-            ctx: Context = None,
-        ) -> Dict[str, Any]:
-            """获取 Odoo 频道/群聊/私聊的消息历史
-
-            Args:
-                channel_id: 频道 ID（可以是群聊频道或私聊频道）
-                limit: 返回消息数量（默认 50）
-                before_id: 获取此 ID 之前的消息（可选，用于分页）
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-
-            Returns:
-                包含消息列表的字典
-
-            Examples:
-                # 获取频道最近 50 条消息
-                get_channel_messages(channel_id=1)
-
-                # 获取私聊消息（团团频道 ID: 16）
-                get_channel_messages(channel_id=16)
-
-                # 分页获取
-                get_channel_messages(channel_id=1, limit=20, before_id=1000)
-            """
-            try:
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-
-                if ctx:
-                    await ctx.info(f"开始获取频道 {channel_id} 的消息历史")
-
-                result = await self._safe_execute_with_env(
-                    self._get_channel_messages_impl,
-                    channel_id, limit, before_id,
-                    uid=user_id
-                )
-
-                if ctx:
-                    count = result.get("data", {}).get("count", 0)
-                    await ctx.info(f"获取到 {count} 条消息")
-
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                error_msg = f"获取消息历史失败: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
-
-        @mcp_server.tool()
-        async def get_partner_chat(
-            username: str,
-            password: str,
-            partner_id: int,
-            limit: int = 50,
-            before_id: Optional[int] = None,
-            ctx: Context = None,
-        ) -> Dict[str, Any]:
-            """获取与指定联系人的私聊消息历史
-
-            Args:
-                partner_id: 联系人 ID（如团团=14，冯总=13）
-                limit: 返回消息数量（默认 50）
-                before_id: 获取此 ID 之前的消息（可选，用于分页）
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-
-            Returns:
-                包含消息列表的字典
-
-            Examples:
-                # 获取与团团（partner_id=14）的私聊
-                get_partner_chat(partner_id=14)
-
-                # 获取与冯总（partner_id=13）的私聊
-                get_partner_chat(partner_id=13)
-
-                # 分页获取
-                get_partner_chat(partner_id=14, limit=20, before_id=5000)
-            """
-            try:
-                is_authorized, user_id = await self._ensure_authorized_ctx(ctx, server_record.id, username, password)
-                if not is_authorized:
-                    return {"status": "error", "code": 401, "message": "Unauthorized"}
-
-                if ctx:
-                    await ctx.info(f"开始获取与联系人 {partner_id} 的私聊消息")
-
-                result = await self._safe_execute_with_env(
-                    self._get_partner_chat_impl,
-                    partner_id, limit, before_id,
-                    uid=user_id
-                )
-
-                if ctx:
-                    count = result.get("data", {}).get("count", 0)
-                    channel_name = result.get("data", {}).get("partner_name", "未知")
-                    await ctx.info(f"获取到与 {channel_name} 的 {count} 条消息")
-
-                return result
-            except AccessError as e:
-                error_msg = f"权限不足: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                return {"status": "error", "code": 403, "message": error_msg}
-            except Exception as e:
-                error_msg = f"获取私聊消息失败: {str(e)}"
-                if ctx:
-                    await ctx.error(error_msg)
-                _logger.error(error_msg)
-                return {"status": "error", "message": error_msg}
-
-        # ===== GraphQL 工具 =====
-        @mcp_server.tool()
-        async def graphql(
-            username: str,
-            password: str,
-            query: str,
-            variables: Optional[Dict[str, Any]] = None,
+        async def query_odoo_model(
+            model_name: str, domain: Optional[str] = None,
+            fields: Optional[str] = None, limit: int = 100,
+            offset: int = 0, order: Optional[str] = None,
             ctx: Context = None
         ) -> Dict[str, Any]:
-            """执行 GraphQL 查询
-            
-            Args:
-                query: GraphQL 查询字符串
-                variables: 查询变量
-                username: Odoo 用户名（必填）
-                password: Odoo 密码（必填）
-            """
-            return await self._graphql_impl(server_record.id, query, variables, ctx, username, password)
+            """Read records from approved Odoo models and fields only."""
+            return await _query(model_name, domain, fields, limit, offset, order, ctx)
+
+        @mcp_server.tool()
+        async def get_odoo_record(model_name: str, record_id: int, ctx: Context = None) -> Dict[str, Any]:
+            """Read one record and return only allowlisted fields."""
+            allowed = READ_ONLY_MODEL_FIELDS.get(model_name)
+            if not allowed:
+                return {"status": "error", "code": 403, "message": "Model is not allowlisted"}
+            result = await _query(model_name, json.dumps([["id", "=", record_id]]),
+                                  json.dumps(sorted(allowed)), 1, 0, None, ctx)
+            if result.get("status") == "success":
+                records = result.get("data", {}).get("records", [])
+                return {"status": "success", "data": records[0] if records else None}
+            return result
+
+        @mcp_server.tool()
+        async def get_odoo_model_metadata(model_name: str, ctx: Context = None) -> Dict[str, Any]:
+            """Return metadata only for allowlisted models and fields."""
+            uid = await _authorized_user(ctx)
+            allowed = READ_ONLY_MODEL_FIELDS.get(model_name)
+            if uid is None:
+                return {"status": "error", "code": 401, "message": "Unauthorized"}
+            if not allowed:
+                return {"status": "error", "code": 403, "message": "Model is not allowlisted"
+
+            def _metadata(env):
+                model = env[model_name]
+                model.check_access_rights("read")
+                available = model.fields_get(sorted(allowed), attributes=["string", "type", "readonly"])
+                return {"status": "success", "data": {"model": model_name, "fields": available}}
+            try:
+                return await self._safe_execute_with_env(_metadata, uid=uid)
+            except Exception as exc:
+                return {"status": "error", "message": str(exc)}
+
+        @mcp_server.tool()
+        async def get_hmi_widgets(name: Optional[str] = None, widget_name: Optional[str] = None,
+                                  state: Optional[str] = None, limit: int = 100,
+                                  offset: int = 0, ctx: Context = None) -> Dict[str, Any]:
+            """Read the allowlisted KVPAC HMI widget directory."""
+            domain = []
+            if name:
+                domain.append(["name", "ilike", name])
+            if widget_name:
+                domain.append(["widget_name", "ilike", widget_name])
+            if state:
+                if state not in ("draft", "live", "expired"):
+                    return {"status": "error", "message": "invalid state"}
+                domain.append(["state", "=", state])
+            return await _query("kvpac.hmi.widgets", domain,
+                                json.dumps(["id", "name", "widget_name", "description", "state", "pb_def"]),
+                                limit, offset, "name ASC, id ASC", ctx)
+
+        @mcp_server.tool()
+        async def get_hmi_styles(name: Optional[str] = None, widget_name: Optional[str] = None,
+                                 state: Optional[str] = None, limit: int = 100,
+                                 offset: int = 0, ctx: Context = None) -> Dict[str, Any]:
+            """Read the allowlisted KVPAC HMI style directory."""
+            domain = []
+            if name:
+                domain.append(["name", "ilike", name])
+            if widget_name:
+                domain.append(["widget_name", "ilike", widget_name])
+            if state:
+                if state not in ("draft", "live", "expired"):
+                    return {"status": "error", "message": "invalid state"}
+                domain.append(["state", "=", state])
+            return await _query("kvpac.hmi.style", domain,
+                                json.dumps(["id", "name", "widget_name", "description", "state", "pb_def"]),
+                                limit, offset, "name ASC, id ASC", ctx)
+
+        @mcp_server.tool()
+        async def get_users(name: Optional[str] = None, limit: int = 100,
+                            offset: int = 0, ctx: Context = None) -> Dict[str, Any]:
+            """Read the KVPAC user directory (id and display name only)."""
+            domain = [["name", "ilike", name]] if name else []
+            return await _query("kvpac.user", domain, json.dumps(["id", "name"]),
+                                limit, offset, "name ASC, id ASC", ctx)
 
     def _register_default_resources(self, mcp_server, server_record):
         """注册默认资源到FastMCP服务器"""

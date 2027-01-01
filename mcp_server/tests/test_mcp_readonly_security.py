@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from odoo.exceptions import ValidationError
 from odoo.tests.common import TransactionCase
 
+from odoo.addons.mcp_server.controllers.main import MCPServerController
 from odoo.addons.mcp_server.services.fast_mcp_service import (
     FastMCPService,
     READ_ONLY_MODEL_FIELDS,
@@ -91,6 +92,14 @@ class TestMCPReadOnlySecurity(TransactionCase):
         with self.assertRaises(ValidationError):
             self.server.api_user_id = admin
             self.server._check_api_user_id()
+
+
+    def test_legacy_privileged_http_routes_are_not_exposed(self):
+        self.assertFalse(hasattr(MCPServerController, "graphql_http"))
+        self.assertFalse(hasattr(MCPServerController, "graphql_http_fallback"))
+        self.assertFalse(hasattr(MCPServerController, "graphql_http_explicit"))
+        self.assertFalse(hasattr(MCPServerController, "start_fastmcp_server"))
+        self.assertFalse(hasattr(MCPServerController, "stop_fastmcp_server"))
 
     def test_read_model_and_field_allowlist_excludes_sensitive_fields(self):
         self.assertIn("res.partner", READ_ONLY_MODEL_FIELDS)

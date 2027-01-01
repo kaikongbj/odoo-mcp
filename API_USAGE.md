@@ -25,7 +25,7 @@
 | `get_hmi_styles` | 查询 KVPAC HMI 样式目录 |
 | `get_users` | 查询 KVPAC 用户目录，仅返回 ID 和名称 |
 
-创建、修改、删除、任意模型方法执行、发送消息、GraphQL 及资源读取工具不在当前 MCP 工具注册表中。
+创建、修改、删除、任意模型方法执行、发送消息和 GraphQL 均不开放。MCP Resources 协议注册已关闭。兼容性 HTTP 资源读取路由仍保留，但必须使用同一 Bearer Token，且仅能读取该 Token 绑定服务器下、当前 Odoo 用户有权访问的资源。
 
 ## 业务模型白名单
 
@@ -48,6 +48,16 @@
 另有三个仅用于 KVPAC 目录查询的模型：`kvpac.hmi.widgets`、`kvpac.hmi.style`、`kvpac.user`。
 
 每个模型均有独立字段白名单。请求字段、domain 条件字段和排序字段都必须在该模型的白名单中。不存在或未开放的模型、字段和排序项会被拒绝。默认每次最多返回 200 条记录。
+
+## 兼容性 HTTP 只读路由
+
+- `GET /api/mcp/servers`：仅返回当前 Bearer Token 绑定的服务器。
+- `GET /api/mcp/resources`：读取该服务器下当前用户有权访问的资源。
+- `GET /api/mcp/resource/<resource_id>`：读取该服务器下单条授权资源，不更新访问时间。
+- `GET /api/mcp/server/<server_id>/health`：读取健康状态摘要。
+- `GET|POST /api/mcp/server/<server_id>/fastmcp`：仅返回服务器状态元数据，不代理任意请求体。
+
+上述路由只接受 `Authorization: Bearer`。旧 GraphQL 路由以及 HTTP 启停服务器路由已移除。服务器启停仅允许通过 Odoo 管理界面完成。
 
 ## 权限执行
 

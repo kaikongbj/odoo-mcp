@@ -21,6 +21,12 @@ class _FakeMCP:
 
 class TestMCPReadOnlySecurity(TransactionCase):
 
+    def _free_port(self):
+        port = 19000
+        while self.env["mcp.server"].search_count([("active", "=", True), ("port", "=", port)]):
+            port += 1
+        return port
+
     def setUp(self):
         super().setUp()
         group_user = self.env.ref("base.group_user")
@@ -33,7 +39,7 @@ class TestMCPReadOnlySecurity(TransactionCase):
         self.server = self.env["mcp.server"].create({
             "name": "MCP Read Only Test",
             "server_url": "http://127.0.0.1",
-            "port": 18991,
+            "port": self._free_port(),
             "api_key": "test-only-mcp-token",
             "api_user_id": self.read_user.id,
         })
@@ -77,6 +83,13 @@ class TestMCPReadOnlySecurity(TransactionCase):
             {"create_odoo_record", "update_odoo_record", "delete_odoo_record",
              "execute_model_method", "send_odoo_message", "graphql"} & set(fake.tools)
         )
+
+
+    def test_system_administrator_cannot_be_bound(self):
+        admin = self.env.ref("base.user_admin")
+        with self.assertRaises(Exception):
+            self.server.api_user_id = admin
+            self.server._check_api_user_id()
 
     def test_read_model_and_field_allowlist_excludes_sensitive_fields(self):
         self.assertIn("res.partner", READ_ONLY_MODEL_FIELDS)

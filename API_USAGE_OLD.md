@@ -1,3 +1,5 @@
+> **已停用（历史文档）**：本版本已移除 GraphQL HTTP 路由、GraphQL CRUD 能力以及旧式请求体/查询参数 API Key 认证。本文仅供历史实现追溯，不可作为当前接口使用说明。当前契约请阅读 [API_USAGE.md](API_USAGE.md)。
+
 ---
 
 ## 7) MCP 客户端配置 json 示例

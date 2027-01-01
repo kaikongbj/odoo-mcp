@@ -128,6 +128,7 @@
                             <field name="server_url" placeholder="例如: https://mcp-server.example.com"/>
                             <field name="port"/>
                             <field name="api_key" password="True"/>
+                            <field name="api_user_id"/>
                             <field name="auto_start"/>
                         </group>
                         <group>

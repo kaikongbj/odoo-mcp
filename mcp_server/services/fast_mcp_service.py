@@ -1163,11 +1163,17 @@ class FastMCPService:
                             raise ValueError("order field is not allowlisted")
                         terms.append(" ".join(parts))
                     safe_order = ", ".join(terms)
-                return await self._safe_execute_with_env(
-                    self._query_odoo_model_impl, model_name,
-                    json.dumps(parsed_domain), json.dumps(parsed_fields),
-                    limit, offset, safe_order, uid=uid
-                )
+                def _read_with_user(env):
+                    model = env[model_name]
+                    model.check_access_rights("read")
+                    actual_fields = [name for name in parsed_fields if name in model._fields]
+                    if not actual_fields:
+                        raise ValueError("No requested allowlisted fields exist on this model")
+                    return self._query_odoo_model_impl(
+                        env, model_name, json.dumps(parsed_domain), json.dumps(actual_fields),
+                        limit, offset, safe_order
+                    )
+                return await self._safe_execute_with_env(_read_with_user, uid=uid)
             except AccessError as exc:
                 return {"status": "error", "code": 403, "message": "Access denied: %s" % exc}
             except Exception as exc:

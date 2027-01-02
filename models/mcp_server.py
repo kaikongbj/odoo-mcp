@@ -138,6 +138,19 @@ class MCPServer(models.Model):
     resource_ids = fields.One2many('mcp.resource', 'server_id', string='资源')
     resource_count = fields.Integer(compute='_compute_resource_count', string='资源数量')
 
+    @api.constrains('private_readonly', 'private_user_id')
+    def _check_private_user(self):
+        for record in self:
+            if record.private_readonly and not record.private_user_id:
+                raise ValidationError(_('Private read-only MCP requires an API user'))
+
+    def write(self, vals):
+        if 'private_readonly' in vals and any(
+                record.state == 'active' and record.private_readonly != vals['private_readonly']
+                for record in self):
+            raise UserError(_('Stop the MCP server before changing its access mode'))
+        return super().write(vals)
+
     @api.depends('resource_ids')
     def _compute_resource_count(self):
         for record in self:

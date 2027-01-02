@@ -206,9 +206,12 @@ class FastMCPService:
 
             # 注册默认工具和资源
             _logger.info("开始注册默认工具")
-            self._register_default_tools(mcp_server, server_record)
-            _logger.info("开始注册默认资源")
-            self._register_default_resources(mcp_server, server_record)
+            if server_record.private_readonly:
+                self._register_private_readonly_tools(mcp_server, server_id)
+            else:
+                self._register_default_tools(mcp_server, server_record)
+                _logger.info("开始注册默认资源")
+                self._register_default_resources(mcp_server, server_record)
 
             self.mcp_servers[server_id] = mcp_server
             _logger.info("为服务器 %s 创建了新的FastMCP实例，实例详情: %s", server_record.name, mcp_server)
@@ -1516,6 +1519,58 @@ class FastMCPService:
             # 不吞错：返回空数组会让上游静默写 0 行，故原样抛出，让调用方看到失败。
             raise
 
+    def _register_private_readonly_tools(self, mcp_server, server_id):
+        """Opt-in private endpoint; never register legacy tools or resources here."""
+        @mcp_server.tool()
+        async def query_odoo_model(model_name: str, limit: int = 100,
+                                   offset: int = 0, domain: Optional[List[Any]] = None,
+                                   fields: Optional[List[str]] = None,
+                                   order: Optional[str] = None) -> Dict[str, Any]:
+            """Read Odoo records permitted by the bound API user's access rights."""
+            from fastmcp.server.dependencies import get_http_headers
+            try:
+                headers = get_http_headers(include_all=True)
+                authorization = headers.get("authorization") or headers.get("Authorization")
+                if not authorization or not authorization.startswith("Bearer "):
+                    return {"status": "error", "code": 401}
+                token = authorization[7:].strip()
+                if not token:
+                    return {"status": "error", "code": 401}
+                uid = await self._safe_execute_with_env(
+                    self._private_readonly_uid, server_id, token)
+                if not uid:
+                    return {"status": "error", "code": 401}
+                return await self._safe_execute_with_env(
+                    self._private_readonly_query, model_name, limit, offset, domain, fields, order, uid=uid)
+            except AccessError:
+                return {"status": "error", "code": 403}
+            except Exception:
+                return {"status": "error", "code": 400}
+
+    @staticmethod
+    def _private_readonly_uid(env, server_id, token):
+        server = env["mcp.server"].sudo().browse(server_id).exists()
+        if not server or not server.active or not server.private_readonly:
+            return None
+        uid = env["res.users.apikeys"].sudo()._check_credentials(scope="rpc", key=token)
+        if not uid or uid == SUPERUSER_ID or uid != server.private_user_id.id:
+            return None
+        user = env["res.users"].sudo().browse(uid).exists()
+        if not user or not user.active or env.ref("base.group_system").id in user.groups_id.ids:
+            return None
+        return uid
+
+    @staticmethod
+    def _private_readonly_query(env, model_name, limit, offset, domain=None, fields=None, order=None):
+        if env.su or env.uid == SUPERUSER_ID:
+            raise AccessError("Private read-only scope denied")
+        if type(limit) is not int or limit < 1 or type(offset) is not int or offset < 0:
+            raise ValueError("Invalid pagination")
+        model = env[model_name]
+        model.check_access_rights("read")
+        return {"status": "success", "data": model.search_read(
+            domain or [], fields, limit=limit, offset=offset, order=order or "id")}
+
     def _register_default_tools(self, mcp_server, server_record):
         """注册默认工具到FastMCP服务器"""
 
@@ -2546,7 +2601,7 @@ class FastMCPService:
 
             _logger.info("开始异步启动MCP服务器: %s", server_name)
             # 使用模型配置的端口
-            host = "0.0.0.0"  # 监听所有网络接口
+            host = "127.0.0.1" if server_record.private_readonly else "0.0.0.0"
             port = int(server_record.port or 10888)
 
             _logger.info("服务器配置 - 主机: %s, 端口: %s, 首选传输: %s (将自动回退不支持的传输)", host, port,

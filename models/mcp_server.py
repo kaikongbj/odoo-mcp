@@ -121,6 +121,8 @@ class MCPServer(models.Model):
     server_url = fields.Char('服务器URL', required=True, tracking=True)
     port = fields.Integer('端口', default=10888, tracking=True, help='FastMCP 服务端口，可以修改')
     api_key = fields.Char('API密钥', tracking=True)
+    private_readonly = fields.Boolean(default=False, help='Opt-in private read-only MCP endpoint')
+    private_user_id = fields.Many2one('res.users', ondelete='restrict', help='Bound Odoo API user for private read-only MCP')
     active = fields.Boolean('激活状态', default=True, tracking=True)
     auto_start = fields.Boolean('开机自动启动', default=True, help='当 Odoo 启动或模块加载时自动启动该 MCP 服务器')
     state = fields.Selection([
@@ -135,6 +137,19 @@ class MCPServer(models.Model):
 
     resource_ids = fields.One2many('mcp.resource', 'server_id', string='资源')
     resource_count = fields.Integer(compute='_compute_resource_count', string='资源数量')
+
+    @api.constrains('private_readonly', 'private_user_id')
+    def _check_private_user(self):
+        for record in self:
+            if record.private_readonly and not record.private_user_id:
+                raise ValidationError(_('Private read-only MCP requires an API user'))
+
+    def write(self, vals):
+        if 'private_readonly' in vals:
+            for record in self:
+                if record.private_readonly != vals['private_readonly']:
+                    raise UserError(_('Create a separate MCP server for a different access mode'))
+        return super().write(vals)
 
     @api.depends('resource_ids')
     def _compute_resource_count(self):

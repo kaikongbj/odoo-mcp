@@ -1556,7 +1556,7 @@ class FastMCPService:
         if not uid or uid == SUPERUSER_ID or uid != server.private_user_id.id:
             return None
         user = env["res.users"].sudo().browse(uid).exists()
-        if not user or not user.active or user.with_user(uid).has_group("base.group_system"):
+        if not user or not user.active or env.ref("base.group_system").id in user.groups_id.ids:
             return None
         return uid
 

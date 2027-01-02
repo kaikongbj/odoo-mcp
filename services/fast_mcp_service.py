@@ -1523,8 +1523,10 @@ class FastMCPService:
         """Opt-in private endpoint; never register legacy tools or resources here."""
         @mcp_server.tool()
         async def query_odoo_model(model_name: str, limit: int = 100,
-                                   offset: int = 0) -> Dict[str, Any]:
-            """Read approved KVPAC catalog fields using the bound Odoo API user."""
+                                   offset: int = 0, domain: Optional[List[Any]] = None,
+                                   fields: Optional[List[str]] = None,
+                                   order: Optional[str] = None) -> Dict[str, Any]:
+            """Read Odoo records permitted by the bound API user's access rights."""
             from fastmcp.server.dependencies import get_http_headers
             try:
                 headers = get_http_headers(include_all=True)
@@ -1539,7 +1541,7 @@ class FastMCPService:
                 if not uid:
                     return {"status": "error", "code": 401}
                 return await self._safe_execute_with_env(
-                    self._private_readonly_query, model_name, limit, offset, uid=uid)
+                    self._private_readonly_query, model_name, limit, offset, domain, fields, order, uid=uid)
             except AccessError:
                 return {"status": "error", "code": 403}
             except Exception:
@@ -1559,25 +1561,15 @@ class FastMCPService:
         return uid
 
     @staticmethod
-    def _private_readonly_query(env, model_name, limit, offset):
-        # Initial catalog scope; expand only with explicit field review.
-        allowed = {
-            "kvpac.library": ["id", "sn", "name", "version", "state"],
-            "software.release": ["id", "sn", "name", "triple", "target_cpu"],
-        }
-        if env.su or env.uid == SUPERUSER_ID or model_name not in allowed:
+    def _private_readonly_query(env, model_name, limit, offset, domain=None, fields=None, order=None):
+        if env.su or env.uid == SUPERUSER_ID:
             raise AccessError("Private read-only scope denied")
-        if type(limit) is not int or not 1 <= limit <= 200 or type(offset) is not int or offset < 0:
+        if type(limit) is not int or limit < 1 or type(offset) is not int or offset < 0:
             raise ValueError("Invalid pagination")
         model = env[model_name]
-        names = allowed[model_name]
-        # Never expose relational display names or binary/computed fields.
-        for name in names:
-            field = model._fields.get(name)
-            if not field or field.type not in ("integer", "char", "selection") or not field.store or field.compute or field.related:
-                raise AccessError("Private catalog field unavailable")
+        model.check_access_rights("read")
         return {"status": "success", "data": model.search_read(
-            [], names, limit=limit, offset=offset, order="id")}
+            domain or [], fields, limit=limit, offset=offset, order=order or "id")}
 
     def _register_default_tools(self, mcp_server, server_record):
         """注册默认工具到FastMCP服务器"""

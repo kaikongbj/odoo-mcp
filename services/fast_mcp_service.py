@@ -2601,7 +2601,7 @@ class FastMCPService:
 
             _logger.info("开始异步启动MCP服务器: %s", server_name)
             # 使用模型配置的端口
-            host = "0.0.0.0"  # 监听所有网络接口
+            host = "127.0.0.1" if server_record.private_readonly else "0.0.0.0"
             port = int(server_record.port or 10888)
 
             _logger.info("服务器配置 - 主机: %s, 端口: %s, 首选传输: %s (将自动回退不支持的传输)", host, port,

@@ -15,7 +15,7 @@ class TestPrivateReadonly(TransactionCase):
 
     def test_superuser_rejected(self):
         with self.assertRaises(AccessError):
-            FastMCPService._private_readonly_query(self.env.sudo(), 'res.partner', 1, 0)
+            FastMCPService._private_readonly_query(self.env(user=1, su=True), 'res.partner', 1, 0)
 
     def test_query_respects_orm_and_requested_fields(self):
         env = MagicMock()

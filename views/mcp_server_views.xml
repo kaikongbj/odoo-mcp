@@ -128,7 +128,7 @@
                             <field name="server_url" placeholder="例如: https://mcp-server.example.com"/>
                             <field name="port"/>
                             <field name="api_key" password="True" invisible="private_readonly"/>
-                            <field name="private_readonly" readonly="state == 'active'"/>
+                            <field name="private_readonly" readonly="id"/>
                             <field name="private_user_id" invisible="not private_readonly" required="private_readonly" readonly="state == 'active'"/>
                             <field name="auto_start"/>
                         </group>

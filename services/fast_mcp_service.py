@@ -206,9 +206,12 @@ class FastMCPService:
 
             # 注册默认工具和资源
             _logger.info("开始注册默认工具")
-            self._register_default_tools(mcp_server, server_record)
-            _logger.info("开始注册默认资源")
-            self._register_default_resources(mcp_server, server_record)
+            if server_record.private_readonly:
+                self._register_private_readonly_tools(mcp_server, server_id)
+            else:
+                self._register_default_tools(mcp_server, server_record)
+                _logger.info("开始注册默认资源")
+                self._register_default_resources(mcp_server, server_record)
 
             self.mcp_servers[server_id] = mcp_server
             _logger.info("为服务器 %s 创建了新的FastMCP实例，实例详情: %s", server_record.name, mcp_server)
@@ -1515,6 +1518,66 @@ class FastMCPService:
             _log_tool_failure(e, error_msg)
             # 不吞错：返回空数组会让上游静默写 0 行，故原样抛出，让调用方看到失败。
             raise
+
+    def _register_private_readonly_tools(self, mcp_server, server_id):
+        """Opt-in private endpoint; never register legacy tools or resources here."""
+        @mcp_server.tool()
+        async def query_odoo_model(model_name: str, limit: int = 100,
+                                   offset: int = 0) -> Dict[str, Any]:
+            """Read approved KVPAC catalog fields using the bound Odoo API user."""
+            from fastmcp.server.dependencies import get_http_headers
+            try:
+                headers = get_http_headers(include_all=True)
+                authorization = headers.get("authorization") or headers.get("Authorization")
+                if not authorization or not authorization.startswith("Bearer "):
+                    return {"status": "error", "code": 401}
+                token = authorization[7:].strip()
+                if not token:
+                    return {"status": "error", "code": 401}
+                uid = await self._safe_execute_with_env(
+                    self._private_readonly_uid, server_id, token)
+                if not uid:
+                    return {"status": "error", "code": 401}
+                return await self._safe_execute_with_env(
+                    self._private_readonly_query, model_name, limit, offset, uid=uid)
+            except AccessError:
+                return {"status": "error", "code": 403}
+            except Exception:
+                return {"status": "error", "code": 400}
+
+    @staticmethod
+    def _private_readonly_uid(env, server_id, token):
+        server = env["mcp.server"].sudo().browse(server_id).exists()
+        if not server or not server.active or not server.private_readonly:
+            return None
+        uid = env["res.users.apikeys"].sudo()._check_credentials(scope="rpc", key=token)
+        if not uid or uid == SUPERUSER_ID or uid != server.private_user_id.id:
+            return None
+        user = env["res.users"].sudo().browse(uid).exists()
+        if not user or not user.active or user.with_user(uid).has_group("base.group_system"):
+            return None
+        return uid
+
+    @staticmethod
+    def _private_readonly_query(env, model_name, limit, offset):
+        # Initial catalog scope; expand only with explicit field review.
+        allowed = {
+            "kvpac.library": ["id", "sn", "name", "version", "state"],
+            "software.release": ["id", "sn", "name", "triple", "target_cpu"],
+        }
+        if env.su or env.uid == SUPERUSER_ID or model_name not in allowed:
+            raise AccessError("Private read-only scope denied")
+        if type(limit) is not int or not 1 <= limit <= 200 or type(offset) is not int or offset < 0:
+            raise ValueError("Invalid pagination")
+        model = env[model_name]
+        names = allowed[model_name]
+        # Never expose relational display names or binary/computed fields.
+        for name in names:
+            field = model._fields.get(name)
+            if not field or field.type not in ("integer", "char", "selection") or not field.store or field.compute or field.related:
+                raise AccessError("Private catalog field unavailable")
+        return {"status": "success", "data": model.search_read(
+            [], names, limit=limit, offset=offset, order="id")}
 
     def _register_default_tools(self, mcp_server, server_record):
         """注册默认工具到FastMCP服务器"""

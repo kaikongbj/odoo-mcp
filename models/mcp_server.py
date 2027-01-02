@@ -145,10 +145,10 @@ class MCPServer(models.Model):
                 raise ValidationError(_('Private read-only MCP requires an API user'))
 
     def write(self, vals):
-        if 'private_readonly' in vals and any(
-                record.state == 'active' and record.private_readonly != vals['private_readonly']
-                for record in self):
-            raise UserError(_('Stop the MCP server before changing its access mode'))
+        if 'private_readonly' in vals:
+            for record in self:
+                if record.private_readonly != vals['private_readonly']:
+                    raise UserError(_('Create a separate MCP server for a different access mode'))
         return super().write(vals)
 
     @api.depends('resource_ids')

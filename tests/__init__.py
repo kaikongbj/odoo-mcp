@@ -6,3 +6,5 @@ from . import test_mcp_context_auth
 from . import test_mcp_bearer_audit
 from . import test_field_validation
 from . import test_caller_input_log_downgrade
+
+from . import test_private_readonly

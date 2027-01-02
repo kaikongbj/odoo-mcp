@@ -39,3 +39,20 @@ class TestPrivateReadonly(TransactionCase):
         with self.assertRaises(AccessError):
             FastMCPService._private_readonly_query(env, 'res.partner', 1, 0)
         model.search_read.assert_not_called()
+
+    def test_bound_user_group_check_uses_authentication_context(self):
+        env = MagicMock()
+        server = env["mcp.server"].sudo().browse().exists.return_value
+        server.active = True
+        server.private_readonly = True
+        server.private_user_id.id = 42
+        env["res.users.apikeys"].sudo()._check_credentials.return_value = 42
+        user = env["res.users"].sudo().browse().exists.return_value
+        user.active = True
+        env.ref.return_value.id = 9
+        user.groups_id.ids = [3]
+        user.with_user.side_effect = AccessError("user metadata denied")
+        self.assertEqual(FastMCPService._private_readonly_uid(env, 1, "test-key"), 42)
+        user.with_user.assert_not_called()
+        user.groups_id.ids = [3, 9]
+        self.assertIsNone(FastMCPService._private_readonly_uid(env, 1, "test-key"))
